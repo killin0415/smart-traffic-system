@@ -34,9 +34,9 @@
 
 ### 2. 路線結果與地圖
 
-- [ ] 在 `backend/main-service/src/test/kotlin/com/potato/mainservice/kafka/RouteDtosTest.kt` 及 `frontend/src/{components,lib}` 對應測試先驗證 route/chat 來回、分頁、30 秒、原路線與斷線，確認舊介面不滿足。
-- [ ] 更新 `backend/main-service/src/main/kotlin/com/potato/mainservice/kafka/RouteDtos.kt`、`frontend/src/types/api.ts` 保留舊版缺欄；`lib/queueOverlay.ts`、`components/{MapView,QueueDetailPanel,RouteSummary}.tsx` 顯示車流與各項明細。以 8 × 20 秒、零加時及半分鐘加時檢查。
-- [ ] 各自執行 `.\gradlew.bat test`、`npm test`、`npm run build`、`npm run lint`，提交相容介面與顯示。
+- [x] 在 `backend/main-service/src/test/kotlin/com/potato/mainservice/kafka/RouteDtosTest.kt` 及 `frontend/src/{components,lib}` 對應測試先驗證 route/chat 來回、分頁、30 秒、原路線與斷線，確認舊介面不滿足。
+- [x] 更新 `backend/main-service/src/main/kotlin/com/potato/mainservice/kafka/RouteDtos.kt`、`frontend/src/types/api.ts` 保留舊版缺欄；`lib/queueOverlay.ts`、`components/{MapView,QueueDetailPanel,RouteSummary}.tsx` 顯示車流與各項明細。以 8 × 20 秒、零加時及半分鐘加時檢查。
+- [x] 各自執行 `.\gradlew.bat test`、`npm test`、`npm run build`、`npm run lint`，提交相容介面與顯示。
 
 ### 3. 驗收
 

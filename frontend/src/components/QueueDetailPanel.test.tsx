@@ -50,6 +50,36 @@ it('shows no reroute claim below the threshold but still resolves the baseline c
   expect(screen.getByText(/車程差僅供比較/)).toBeInTheDocument()
 })
 
+it('keeps a cleared moderate queue on the original route with its actual sub-minute charge', () => {
+  const cam = camera({
+    state: 'clear', trafficLevel: 'moderate', penaltyMin: 0.5, consecutiveUncleared: 0,
+    cycles: [{ ...camera().cycles[1], crossedDuringGreen: 6, remainingAtGreenEnd: 0, uncleared: false }],
+  })
+  const chosen = route({
+    estimatedTimeMin: 6.07,
+    timeBreakdown: { drivingSeconds: 264.2, signalCount: 5, signalSeconds: 100, queueSeconds: 0 },
+  })
+  open({ routes: [chosen], queueBaseline: baseline({
+    estimatedTimeMin: 6.46, estimatedTimeMinWithoutQueue: 5.96, queueCameras: [cam],
+  }) })
+  expect(screen.getByText('車流普通')).toBeInTheDocument()
+  expect(screen.queryByText('通行正常')).toBeNull()
+  expect(screen.getByText('原路線此鏡頭加時 30 秒')).toBeInTheDocument()
+  expect(screen.getByText('原路線（含 CCTV）6.46 分鐘 → 建議路線 6.07 分鐘')).toBeInTheDocument()
+  expect(within(screen.getByRole('table')).getByText('已消散')).toBeInTheDocument()
+})
+
+it('explains a zero contribution from a competing camera', () => {
+  const first = camera({ state: 'queued', trafficLevel: 'moderate', penaltyMin: 0 })
+  const winner = camera({ cameraId: 'B', trafficLevel: 'heavy', penaltyMin: 2 })
+  open({ routes: [route({ queueCameras: [first, winner] })] })
+  expect(screen.getByText('車流普通')).toBeInTheDocument()
+  expect(screen.getByText('同路段採用其他鏡頭，未重複加時')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /查看同路口/ }))
+  expect(screen.getByText('車流繁重')).toBeInTheDocument()
+  expect(screen.getByText('此鏡頭加時 120 秒')).toBeInTheDocument()
+})
+
 it('does not replace a 404 still with a live image or erase the original cycles', () => {
   openCamera(camera())
   const image = screen.getByRole('img')
@@ -67,14 +97,17 @@ it('does not replace a 404 still with a live image or erase the original cycles'
 it.each(['offline', 'stale'] as const)('discards inactive %s evidence and never fetches an image', (status) => {
   openCamera(camera({ state: status, cycles: [], snapshotUrl: null, penaltyMin: 0 }))
   const label = status === 'offline' ? '影像中斷' : '資料過期'
-  expect(screen.getByText(label + '，目前僅以 VD 車速估算車程')).toBeInTheDocument()
+  expect(screen.getByText(label + '，不計此鏡頭加時，仍計行駛時間與號誌停等')).toBeInTheDocument()
   expect(screen.queryByRole('img')).toBeNull()
   expect(screen.queryByRole('table')).toBeNull()
 })
 
 it('does not imply another camera on the same approach has stopped contributing', () => {
   const inactive = camera({ state: 'stale', cycles: [], snapshotUrl: null, penaltyMin: 0 })
-  const active = camera({ cameraId: 'B', name: '第二支鏡頭', snapshotUrl: '/cctv/cameras/B/snapshot.jpg' })
+  const active = camera({
+    cameraId: 'B', name: '第二支鏡頭', snapshotUrl: '/cctv/cameras/B/snapshot.jpg',
+    state: 'clear', trafficLevel: 'moderate', penaltyMin: 0.5,
+  })
   open({ routes: [route({ queueCameras: [inactive, active] })] })
   expect(screen.getByText(/僅排除此攝影機/)).toBeInTheDocument()
   expect(screen.queryByText(/僅以 VD/)).toBeNull()

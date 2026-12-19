@@ -50,6 +50,21 @@ data class RouteItem(
     val queueDelayMin: Double = 0.0,
     @JsonAlias("queue_cameras")
     val queueCameras: List<QueueCamera> = emptyList(),
+    @JsonAlias("time_breakdown")
+    val timeBreakdown: TimeBreakdown? = null,
+)
+
+/** Durations already included in estimatedTimeMin, not additional charges. */
+@JsonIgnoreProperties(ignoreUnknown = true)
+data class TimeBreakdown(
+    @JsonAlias("driving_seconds")
+    val drivingSeconds: Double,
+    @JsonAlias("signal_count")
+    val signalCount: Int,
+    @JsonAlias("signal_seconds")
+    val signalSeconds: Double,
+    @JsonAlias("queue_seconds")
+    val queueSeconds: Double,
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -87,6 +102,8 @@ data class QueueCamera(
     val observedAt: String = "",
     @JsonAlias("approach_coordinates")
     val approachCoordinates: List<List<Double>> = emptyList(),
+    @JsonAlias("traffic_level")
+    val trafficLevel: String? = null,
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)

@@ -35,6 +35,7 @@ class RouteDtosTest {
             """{"path":[],"edges":[],"estimated_time_min":0,"distance_km":0}"""
         )
         assertNull(item.parkingStatus)
+        assertNull(item.timeBreakdown)
         assertEquals(0.0, item.queueDelayMin)
         assertTrue(item.queueCameras.isEmpty())
         assertNull(mapper.readValue<RouteResponse>("""{"routes":[{}]}""").queueBaseline)
@@ -45,7 +46,7 @@ class RouteDtosTest {
     private val camera = """
         {
           "camera_id":"T000262","name":"測試路口","latitude":25.04155,"longitude":121.54385,
-          "state":"congested","consecutive_uncleared":2,"penalty_min":1.5,
+          "state":"congested","traffic_level":"heavy","consecutive_uncleared":2,"penalty_min":1.5,
           "cycles":[
             {"green_start":"2026-01-01T01:00:00Z","green_end":"2026-01-01T01:00:30Z",
              "queued_at_green_start":8,"crossed_during_green":5,"remaining_at_green_end":3,"uncleared":true},
@@ -60,7 +61,9 @@ class RouteDtosTest {
     @Test
     fun `queue evidence survives route and chat responses in both naming conventions`() {
         val payload = """
-            {"routes":[{"queue_delay_min":1.5,"queue_cameras":[$camera],"estimated_time_min":4.0}],
+            {"routes":[{"queue_delay_min":1.5,"queue_cameras":[$camera],"estimated_time_min":4.0,
+              "time_breakdown":{"driving_seconds":110.0,"signal_count":2,"signal_seconds":40.0,
+                                "queue_seconds":90.0,"future_field":true}}],
              "queue_baseline":{"edges":[10],"coordinates":[[25.04,121.54],[25.04155,121.54385]],
               "polyline":[[25.04,121.54],[25.041,121.541],[25.04155,121.54385]],
               "estimated_time_min":4.0,"estimated_time_min_without_queue":2.5,"rerouted":false,
@@ -105,6 +108,15 @@ class RouteDtosTest {
         }
         val tree = mapper.readTree(http)
         assertEquals(1.5, tree["routes"][0]["queueDelayMin"].asDouble())
+        val times = tree["routes"][0].path("timeBreakdown")
+        assertEquals(110.0, times.path("drivingSeconds").asDouble())
+        assertEquals(2, times.path("signalCount").asInt())
+        assertEquals(40.0, times.path("signalSeconds").asDouble())
+        assertEquals(90.0, times.path("queueSeconds").asDouble())
+        assertEquals("heavy", tree["routes"][0]["queueCameras"][0].path("trafficLevel").asText())
+        assertEquals("heavy", tree["queueBaseline"]["queueCameras"][0].path("trafficLevel").asText())
+        assertFalse(http.contains("time_breakdown"))
+        assertFalse(http.contains("traffic_level"))
         assertEquals(2.5, tree["queueBaseline"]["estimatedTimeMinWithoutQueue"].asDouble())
         assertEquals(5, tree["queueBaseline"]["queueCameras"][0]["cycles"][0]["crossedDuringGreen"].asInt())
         assertFalse(http.contains("queue_"))
@@ -122,6 +134,7 @@ class RouteDtosTest {
         assertEquals(listOf("offline", "stale", "congested"), item.queueCameras.map { it.state })
         item.queueCameras.take(2).forEach {
             assertNull(it.snapshotUrl)
+            assertNull(it.trafficLevel)
             assertTrue(it.cycles.isEmpty())
         }
         assertEquals(2, item.queueCameras.last().cycles.size)

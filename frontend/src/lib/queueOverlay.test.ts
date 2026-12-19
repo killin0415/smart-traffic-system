@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { baseline, camera, route } from '../test/queueFixtures'
-import { queueOverlay, queueStatus, sameApproach } from './queueOverlay'
+import { cameraStatus, queueOverlay, queueStatus, sameApproach } from './queueOverlay'
 
 it('uses signal colors and grey for untrusted observations', () => {
   expect(queueStatus.clear.color).toBe('#15803d')
@@ -10,7 +10,20 @@ it('uses signal colors and grey for untrusted observations', () => {
   expect(queueStatus.stale.color).toBe(queueStatus.offline.color)
 })
 
-it('prefers selected-route evidence by ID and filters red paths, not markers', () => {
+it('colors by traffic level independently of clearance and only draws the winning delay', () => {
+  const light = camera({ cameraId: 'L', state: 'clear', trafficLevel: 'light', penaltyMin: 0 })
+  const moderate = camera({ cameraId: 'M', state: 'clear', trafficLevel: 'moderate', penaltyMin: 0 })
+  const heavy = camera({ cameraId: 'H', state: 'clear', trafficLevel: 'heavy', penaltyMin: 2 })
+  expect(cameraStatus(light)).toEqual({ color: '#15803d', label: '車流稀少' })
+  expect(cameraStatus(moderate)).toEqual({ color: '#d97706', label: '車流普通' })
+  expect(cameraStatus(heavy)).toEqual({ color: '#dc2626', label: '車流繁重' })
+  expect(cameraStatus({ ...heavy, state: 'stale' })).toEqual(queueStatus.stale)
+  const overlay = queueOverlay({ routes: [route({ queueCameras: [light, moderate, heavy] })] }, 0)
+  expect(overlay.cameras).toEqual([light, moderate, heavy])
+  expect(overlay.delayed).toEqual([heavy])
+})
+
+it('prefers selected-route evidence by ID and filters delayed paths, not markers', () => {
   const first = camera({ name: 'selected', state: 'clear' })
   const second = camera({ cameraId: 'B' })
   const invalid = camera({ cameraId: 'C', approachCoordinates: [[1, 2]] })
@@ -19,7 +32,7 @@ it('prefers selected-route evidence by ID and filters red paths, not markers', (
     queueBaseline: baseline({ queueCameras: [camera(), second] }),
   }, 1)
   expect(result.cameras).toEqual([first, invalid, second])
-  expect(result.congested).toEqual([second])
+  expect(result.delayed).toEqual([second])
   expect(result.baselineShape).toEqual(baseline().polyline)
 })
 
@@ -27,7 +40,7 @@ it('shows the bypassed camera even below the reroute threshold', () => {
   const result = queueOverlay({ routes: [route()], queueBaseline: baseline({ rerouted: false }) }, 0)
   expect(result.baselineShape).toEqual([])
   expect(result.cameras).toEqual([camera()])
-  expect(result.congested).toEqual([camera()])
+  expect(result.delayed).toEqual([camera()])
 })
 
 it('falls back to baseline endpoints for a short polyline and accepts old responses', () => {
@@ -36,7 +49,7 @@ it('falls back to baseline endpoints for a short polyline and accepts old respon
   expect(overlay.baselineShape).toEqual(comparison.coordinates)
   expect(overlay.cameras).toEqual([])
   for (const value of [null, { routes: [route()] }, { routes: [] }]) {
-    expect(queueOverlay(value, 0)).toMatchObject({ cameras: [], congested: [], baselineShape: [] })
+    expect(queueOverlay(value, 0)).toMatchObject({ cameras: [], delayed: [], baselineShape: [] })
   }
 })
 

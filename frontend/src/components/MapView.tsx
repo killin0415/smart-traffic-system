@@ -10,7 +10,7 @@ import {
 } from 'react-leaflet'
 import L from 'leaflet'
 import { useAppStore } from '../store'
-import { queueOverlay, queueStatus } from '../lib/queueOverlay'
+import { cameraStatus, queueOverlay } from '../lib/queueOverlay'
 import { routeShape } from '../lib/routeShape'
 import type { QueueCamera } from '../types/api'
 
@@ -37,9 +37,9 @@ const DEST_ICON = makeColoredIcon('#7c3aed')
 const CAMERA_ICON = makeColoredIcon('#dc2626')
 const PARKING_ICON = makeColoredIcon('#16a34a')
 
-function queueIcon(state: QueueCamera['state']) {
+function queueIcon(camera: QueueCamera) {
   // Only a local color token goes into divIcon HTML, never API text.
-  const { color } = queueStatus[state]
+  const { color } = cameraStatus(camera)
   return L.divIcon({
     className: 'stm-queue-marker',
     iconSize: [34, 34],
@@ -61,7 +61,7 @@ function RouteFitter({ overlay }: { overlay: ReturnType<typeof queueOverlay> }) 
     for (const camera of overlay.cameras) {
       bounds.extend([camera.latitude, camera.longitude])
     }
-    for (const camera of overlay.congested) {
+    for (const camera of overlay.delayed) {
       for (const point of camera.approachCoordinates) bounds.extend(point)
     }
     if (bounds.isValid()) {
@@ -102,7 +102,7 @@ export default function MapView() {
     () => queueOverlay(currentRoute, selectedRouteIndex),
     [currentRoute, selectedRouteIndex],
   )
-  const { route, cameras, congested, baselineShape } = overlay
+  const { route, cameras, delayed, baselineShape } = overlay
   const polylinePositions = routeShape(route)
 
   function selectOnClick(id: string) {
@@ -141,22 +141,22 @@ export default function MapView() {
         />
       )}
 
-      {congested.map((camera) => (
+      {delayed.map((camera) => (
         <Polyline
           key={`approach-${camera.cameraId}`}
           positions={camera.approachCoordinates}
           bubblingMouseEvents={false}
-          pathOptions={{ color: queueStatus.congested.color, weight: 9, opacity: 0.9 }}
+          pathOptions={{ color: cameraStatus(camera).color, weight: 9, opacity: 0.9 }}
           eventHandlers={{ click: selectOnClick(camera.cameraId) }}
         />
       ))}
 
       {cameras.map((camera) => (
         <Marker
-          key={`queue-${camera.cameraId}-${camera.state}`}
-          title={`${camera.name}：${queueStatus[camera.state].label}`}
+          key={`queue-${camera.cameraId}-${camera.state}-${camera.trafficLevel ?? ''}`}
+          title={`${camera.name}：${cameraStatus(camera).label}`}
           position={[camera.latitude, camera.longitude]}
-          icon={queueIcon(camera.state)}
+          icon={queueIcon(camera)}
           zIndexOffset={500}
           bubblingMouseEvents={false}
           eventHandlers={{

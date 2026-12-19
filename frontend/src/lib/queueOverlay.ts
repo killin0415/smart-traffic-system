@@ -9,6 +9,30 @@ export const queueStatus = {
   stale: { color: '#64748b', label: '資料過期' },
 } satisfies Record<QueueCamera['state'], { color: string; label: string }>
 
+const trafficStatus = {
+  light: { color: '#15803d', label: '車流稀少' },
+  moderate: { color: '#d97706', label: '車流普通' },
+  heavy: { color: '#dc2626', label: '車流繁重' },
+} satisfies Record<NonNullable<QueueCamera['trafficLevel']>, { color: string; label: string }>
+
+export function isActive(camera: QueueCamera) {
+  return camera.state !== 'offline' && camera.state !== 'stale'
+}
+
+export function cameraStatus(camera: QueueCamera) {
+  if (isActive(camera) && camera.trafficLevel) return trafficStatus[camera.trafficLevel]
+  return queueStatus[camera.state]
+}
+
+export function addsDelay(camera: QueueCamera) {
+  if (!isActive(camera)) return false
+  return camera.trafficLevel ? camera.penaltyMin > 0 : camera.state === 'congested'
+}
+
+export function formatSeconds(seconds: number) {
+  return seconds > 0 && seconds < 0.5 ? '不到 1 秒' : `${Math.round(seconds)} 秒`
+}
+
 /** Both the map and the panel use the same evidence from the last route query.
  * A comparison below the one-second threshold still explains a bypassed road.
  */
@@ -21,11 +45,11 @@ export function queueOverlay(response: RouteResponse | null, index: number) {
     if (!byId.has(camera.cameraId)) byId.set(camera.cameraId, camera)
   }
   const cameras = [...byId.values()]
-  const congested = cameras.filter(
-    (cam) => cam.state === 'congested' && cam.approachCoordinates.length >= 2,
+  const delayed = cameras.filter(
+    (cam) => addsDelay(cam) && cam.approachCoordinates.length >= 2,
   )
   return {
-    route, cameras, congested,
+    route, cameras, delayed,
     baselineShape: routeShape(baseline?.rerouted ? baseline : null),
   }
 }

@@ -34,7 +34,8 @@ vi.mock('react-leaflet', () => ({
     pathOptions: { color: string; dashArray?: string; weight: number }
     positions: number[][]; eventHandlers?: Handlers; bubblingMouseEvents?: boolean
   }) => (
-    <button data-testid={pathOptions.dashArray ? 'original' : pathOptions.color === '#dc2626' ? 'jam' : 'route'}
+    <button data-testid={pathOptions.dashArray ? 'original' : pathOptions.weight === 9 ? 'jam' : 'route'}
+      data-color={pathOptions.color}
       data-width={pathOptions.weight} data-points={JSON.stringify(positions)} data-bubbles={bubblingMouseEvents}
       onClick={(e) => eventHandlers?.click?.({ originalEvent: e.nativeEvent })} />
   ),
@@ -71,6 +72,22 @@ it.each([true, false])('shows bypassed camera with rerouted=%s but no extra dela
   expect(bounds.contains([camera().latitude, camera().longitude])).toBe(true)
   expect(bounds.contains([25.05, 121.58])).toBe(rerouted)
   expect(bounds.contains(route().coordinates[0])).toBe(true)
+})
+
+it('retains the bypassed moderate approach and updates its color when volume rises without a state change', () => {
+  const moderate = camera({ state: 'clear', trafficLevel: 'moderate', penaltyMin: 0.5 })
+  const queueBaseline = baseline({ rerouted: false, queueCameras: [moderate] })
+  state().setCurrentRoute({ routes: [route()], queueBaseline })
+  render(<MapView />)
+  expect(screen.getByTitle(/車流普通/).dataset.icon).toContain('#d97706')
+  expect(screen.getByTestId('jam').dataset.color).toBe('#d97706')
+  expect(screen.queryByTestId('original')).toBeNull()
+  fireEvent.click(screen.getByTestId('jam'))
+  expect(state().selectedQueueCameraId).toBe('A')
+  const heavy = camera({ state: 'clear', trafficLevel: 'heavy', penaltyMin: 2 })
+  act(() => state().setCurrentRoute({ routes: [route({ queueCameras: [heavy] })] }))
+  expect(screen.getByTitle(/車流繁重/).dataset.icon).toContain('#dc2626')
+  expect(screen.getByTestId('jam').dataset.color).toBe('#dc2626')
 })
 
 it('draws the selected approach only once and preserves legacy layers', () => {

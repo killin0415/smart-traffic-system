@@ -31,6 +31,8 @@ export interface QueueCamera {
   latitude: number
   longitude: number
   state: 'clear' | 'queued' | 'congested' | 'offline' | 'stale'
+  /** Volume at green onset, not the clearance state. Absent on older servers. */
+  trafficLevel?: 'light' | 'moderate' | 'heavy' | null
   consecutiveUncleared: number
   penaltyMin: number
   cycles: QueueCycle[]
@@ -49,6 +51,14 @@ export interface QueueBaseline {
   queueCameras?: QueueCamera[]
 }
 
+/** All three durations are already in the ETA. */
+export interface TimeBreakdown {
+  drivingSeconds: number
+  signalCount: number
+  signalSeconds: number
+  queueSeconds: number
+}
+
 export interface RouteItem {
   path: number[]
   edges: number[]
@@ -58,6 +68,7 @@ export interface RouteItem {
   polyline?: [number, number][]
   roadNames: string[]
   estimatedTimeMin: number
+  timeBreakdown?: TimeBreakdown | null
   distanceKm: number
   /** Already included in estimatedTimeMin. */
   queueDelayMin?: number

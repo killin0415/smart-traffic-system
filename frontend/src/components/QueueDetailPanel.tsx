@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { queueOverlay, queueStatus, sameApproach } from '../lib/queueOverlay'
+import {
+  addsDelay, cameraStatus, formatSeconds, isActive, queueOverlay, queueStatus, sameApproach,
+} from '../lib/queueOverlay'
 import { useAppStore } from '../store'
 import type { QueueCamera, QueueCycle } from '../types/api'
 
@@ -72,7 +74,7 @@ export default function QueueDetailPanel() {
   const index = useAppStore((s) => s.selectedRouteIndex)
   const selected = useAppStore((s) => s.selectedQueueCameraId)
   const select = useAppStore((s) => s.setSelectedQueueCameraId)
-  const { cameras } = queueOverlay(current, index)
+  const { route, cameras } = queueOverlay(current, index)
   const camera = cameras.find((c) => c.cameraId === selected)
 
   useEffect(() => {
@@ -85,14 +87,18 @@ export default function QueueDetailPanel() {
   }, [camera, select])
 
   if (!camera || !current) return null
-  const { label, color } = queueStatus[camera.state]
-  const inactive = camera.state === 'offline' || camera.state === 'stale'
+  const { label, color } = cameraStatus(camera)
+  const inactive = !isActive(camera)
   const others = cameras.filter((c) => c.cameraId !== selected && (
     sameApproach(c, camera) ||
     (c.latitude === camera.latitude && c.longitude === camera.longitude)
   ))
-  const stillCongested = others.some((c) => c.state === 'congested' && sameApproach(c, camera))
+  const otherDelay = others.some((c) => addsDelay(c) && sameApproach(c, camera))
+  const onRoute = route?.queueCameras?.some((c) => c.cameraId === selected)
   const comparison = current.queueBaseline
+  const detailed = !!current.routes[0].timeBreakdown
+  const included = detailed ? '含 CCTV' : '含回堵'
+  const minutes = (value: number) => detailed ? value.toFixed(2) : Math.round(value)
 
   return (
     <aside
@@ -107,10 +113,20 @@ export default function QueueDetailPanel() {
               <span aria-hidden className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color }} />
               {label}
             </span>
+            {!inactive && camera.trafficLevel && (
+              <span>{camera.state === 'clear' ? '已消散' : queueStatus[camera.state].label}</span>
+            )}
             <span className="text-xs tabular-nums text-slate-600 dark:text-slate-300">
               最後判讀 <Clock utc={camera.observedAt} />
             </span>
           </div>
+          {!inactive && camera.trafficLevel && (
+            <p className="mt-1 text-xs font-medium tabular-nums">
+              {otherDelay && !camera.penaltyMin
+                ? '同路段採用其他鏡頭，未重複加時'
+                : `${onRoute ? '' : '原路線'}此鏡頭加時 ${formatSeconds(camera.penaltyMin * 60)}`}
+            </p>
+          )}
         </div>
         <button
           type="button"
@@ -124,7 +140,7 @@ export default function QueueDetailPanel() {
 
       {inactive ? (
         <p className="px-4 pb-3 text-sm">
-          {label}{stillCongested ? '，僅排除此攝影機，同路段仍有其他鏡頭回報回堵' : '，目前僅以 VD 車速估算車程'}
+          {label}{otherDelay ? '，僅排除此攝影機，同路段仍有其他鏡頭加時' : '，不計此鏡頭加時，仍計行駛時間與號誌停等'}
         </p>
       ) : (
         <>
@@ -139,8 +155,8 @@ export default function QueueDetailPanel() {
         <div className="bg-slate-100 px-4 py-3 dark:bg-slate-900">
           <p className="text-sm font-semibold tabular-nums">
             {comparison.rerouted
-              ? `原路線（含回堵）${Math.round(comparison.estimatedTimeMin)} 分鐘 → 建議路線 ${Math.round(current.routes[0].estimatedTimeMin)} 分鐘`
-              : `未達改道門檻（原路線含回堵 ${Math.round(comparison.estimatedTimeMin)} 分鐘）`}
+              ? `原路線（${included}）${minutes(comparison.estimatedTimeMin)} 分鐘 → 建議路線 ${minutes(current.routes[0].estimatedTimeMin)} 分鐘`
+              : `未達改道門檻（原路線${included} ${minutes(comparison.estimatedTimeMin)} 分鐘）`}
           </p>
           <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
             車程差僅供比較路線，不代表實際可節省的時間
