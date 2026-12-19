@@ -35,6 +35,7 @@ def main(argv=None, *, root=None, source=LiveSegmentSource):
     error = None
     writer = None
     capture_offsets_us = []
+    capture_time_estimated = False
     try:
         for frame in segment.frames(threading.Event()):
             if writer is None:
@@ -58,6 +59,7 @@ def main(argv=None, *, root=None, source=LiveSegmentSource):
                 # Fixed-rate MP4 timestamps can compress a gappy HLS stream.
                 # Keep the presentation clock for calibration, not replay labels.
                 capture_offsets_us.append(round(frame.elapsed_s * 1_000_000))
+                capture_time_estimated |= frame.estimated_time
         if not segment.completed or not capture_offsets_us:
             raise StreamOpenFailed("segment ended early")
     except (SourceError, OSError, cv2.error) as exc:
@@ -80,6 +82,7 @@ def main(argv=None, *, root=None, source=LiveSegmentSource):
             "height": height,
             "truncated": error is not None,
             "capture_offsets_us": capture_offsets_us,
+            "capture_time_estimated": capture_time_estimated,
         }
         if error:
             sidecar["reason"] = error.reason

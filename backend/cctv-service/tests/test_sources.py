@@ -1,4 +1,5 @@
 import itertools
+import json
 import multiprocessing as mp
 import threading
 import time
@@ -301,7 +302,60 @@ def test_live_timestamp_jump_does_not_stall_capture():
     )
     frames = list(source.frames(threading.Event()))
     assert [f.elapsed_s for f in frames] == pytest.approx([0, 0.2, 0.4, 0.6])
+    assert [f.estimated_time for f in frames] == [False, True, False, False]
     assert reader.closed
+
+
+@pytest.mark.parametrize("clock_error", ["jump", "reset", "missing", "repeat", None])
+def test_recording_clock_fallback_cannot_certify_a_signal_period(
+    tmp_path, capsys, clock_error
+):
+    from scripts.check_cctv_signal import main as check_signal
+    from scripts.record_cctv_clip import main as record
+
+    clock = Clock()
+
+    def packets():
+        for i in range(80):
+            image = np.zeros((64, 80, 3), dtype=np.uint8)
+            if 20 <= i < 30 or i >= 60:
+                image[:10, 60:70, 1] = 255
+            pts = 7200 + i / 5
+            if i >= 40 and clock_error in ("jump", "reset"):
+                pts += 11 if clock_error == "jump" else -7200
+            if i == 40 and clock_error == "missing":
+                pts = None
+            if i == 40 and clock_error == "repeat":
+                pts = 7200 + 39 / 5
+            yield image, pts
+        yield SegmentComplete()
+
+    def source(ccd_id, duration):
+        return LiveSegmentSource(
+            ccd_id,
+            duration,
+            reader=lambda *a, **kw: Reader(packets(), fps=5),
+            clock=clock,
+            wait=clock.wait,
+            wall=clock.wall,
+        )
+
+    args = ["--camera-id", "T000001", "--ccd-id", "001", "--duration", "16"]
+    assert record(args, root=tmp_path, source=source) == 0
+    (video,) = tmp_path.rglob("*.mp4")
+    meta = json.loads(video.with_suffix(".json").read_text())
+    # Live pacing still fills the gap with 0.2 s; only the intact clock can
+    # support an 8 s period. For the 11 s jump the real interval was 19 s.
+    assert meta["capture_offsets_us"] == [i * 200_000 for i in range(80)]
+    capsys.readouterr()
+    status = check_signal([str(video), "--roi", "60", "0", "10", "10"])
+    output = capsys.readouterr()
+    if clock_error:
+        assert status == 1 and "P=" not in output.out
+        assert "estimated" in output.err
+    else:
+        assert status == 0 and "P=8.000" in output.out
+    assert meta["capture_time_estimated"] is bool(clock_error)
 
 
 @pytest.mark.parametrize("end", [66, 90])

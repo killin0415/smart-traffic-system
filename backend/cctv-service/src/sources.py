@@ -29,6 +29,7 @@ class Frame:
     loop: int = 0
     first: bool = False
     last: bool = False
+    estimated_time: bool = False  # live pacing repaired a missing or discontinuous PTS
 
 
 def _encoder_drift(clip):
@@ -179,6 +180,7 @@ class LiveSegmentSource:
                 now = self.clock()
                 first = start is None
                 valid_pts = pts is not None and math.isfinite(pts)
+                estimated = not valid_pts
                 if first:
                     start = now
                     deadline = start + self.duration_s
@@ -196,8 +198,13 @@ class LiveSegmentSource:
                             pts - origin_pts - offset
                         ) > getattr(reader, "timeout", 10):
                             origin_pts = pts - fallback
+                            estimated = True
                         relative = pts - origin_pts
-                        offset = relative if relative > offset + 1e-8 else fallback
+                        if relative > offset + 1e-8:
+                            offset = relative
+                        else:
+                            offset = fallback
+                            estimated = True
                     else:
                         offset = fallback
                     delay = min(start + offset, deadline) - now
@@ -213,4 +220,12 @@ class LiveSegmentSource:
                 # A late packet is not a longer traffic signal. Sample and
                 # debounce in video seconds; live event timestamps remain UTC
                 # at processing time, and the deadline stays monotonic.
-                yield Frame(bgr, offset, wall, wall, reader.info.fps, first=first)
+                yield Frame(
+                    bgr,
+                    offset,
+                    wall,
+                    wall,
+                    reader.info.fps,
+                    first=first,
+                    estimated_time=estimated,
+                )

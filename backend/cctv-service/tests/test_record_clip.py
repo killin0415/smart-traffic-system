@@ -75,6 +75,7 @@ def test_one_mp4_sidecar_and_partial_failure(tmp_path, failure, capsys):
     assert meta["capture_offsets_us"] == [
         i * 100_000 for i in range(4 if failure else 10)
     ]
+    assert meta["capture_time_estimated"] is False
     if failure:
         assert meta["reason"] == (
             "frame_timeout"
@@ -113,7 +114,13 @@ def test_capture_offsets_only_cover_frames_that_fit_the_mp4(tmp_path):
         ts = datetime(2026, 12, 1, 1, 2, 3, tzinfo=UTC)
         for i in range(6):
             yield Frame(
-                np.zeros((64, 80, 3), dtype=np.uint8), i / 6, ts, ts, 5, first=not i
+                np.zeros((64, 80, 3), dtype=np.uint8),
+                i / 6,
+                ts,
+                ts,
+                5,
+                first=not i,
+                estimated_time=i == 5,
             )
 
     factory = Mock()
@@ -123,9 +130,29 @@ def test_capture_offsets_only_cover_frames_that_fit_the_mp4(tmp_path):
     (path,) = tmp_path.rglob("*.json")
     meta = json.loads(path.read_text())
     assert meta["capture_offsets_us"] == [0, 166_667, 333_333, 500_000, 666_667]
+    assert meta["capture_time_estimated"] is False  # last input frame not written
     assert meta["duration_s"] == 1
     cap = cv2.VideoCapture(str(path.with_suffix(".mp4")))
     try:
         assert cap.get(cv2.CAP_PROP_FRAME_COUNT) == len(meta["capture_offsets_us"])
     finally:
         cap.release()
+
+
+def test_duration_is_capped_when_requested_length_ends_between_frames(tmp_path):
+    def stream(_):
+        ts = datetime(2026, 12, 1, 1, 2, 3, tzinfo=UTC)
+        for i in range(26):
+            yield Frame(
+                np.zeros((64, 80, 3), dtype=np.uint8), i / 8.5, ts, ts, 8.5, first=not i
+            )
+
+    factory = Mock()
+    factory.return_value.frames = stream
+    factory.return_value.completed = True
+    assert main(BASE + ["3"], root=tmp_path, source=factory) == 0
+    (path,) = tmp_path.rglob("*.json")
+    meta = json.loads(path.read_text())
+    assert len(meta["capture_offsets_us"]) == 26  # round(8.5 * 3)
+    assert meta["duration_s"] == 3
+    assert len(meta["capture_offsets_us"]) - meta["duration_s"] * meta["fps"] == 0.5

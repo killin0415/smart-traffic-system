@@ -27,7 +27,16 @@ def _capture_offsets(path: Path, count: int) -> list[int] | None:
     meta = json.loads(sidecar.read_text(encoding="utf-8-sig"))
     if not isinstance(meta, dict):
         raise ValueError("expected a JSON object in recording sidecar")  # noqa: TRY004 - invalid file contents
-    if "capture_offsets_us" not in meta:
+    # A paced timeline can look continuous after the live reader re-anchors
+    # a broken stream clock. Do not certify adjacency across that repair.
+    if "capture_time_estimated" in meta:
+        if meta["capture_time_estimated"] is not False:
+            raise ValueError("estimated capture time; cannot verify adjacent greens")
+        if "capture_offsets_us" not in meta:
+            raise ValueError("missing capture_offsets_us for recorded capture clock")
+    elif "capture_offsets_us" in meta:
+        print("Legacy offsets: clock repairs not tracked; verify manually.")
+    else:
         return None  # legacy constant-rate recording
     offsets = meta["capture_offsets_us"]
     if (

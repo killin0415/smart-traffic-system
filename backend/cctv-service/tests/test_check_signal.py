@@ -53,6 +53,7 @@ def test_calibration_uses_capture_time_not_compressed_video_or_wall_time(
     )
     out = capsys.readouterr().out
     assert "capture" in out and "5.000" in out and "15.000" in out
+    assert "clock repairs" in out  # older recordings lack the PTS fallback marker
     assert "P=10.000" in out and "P=8.000" not in out
     assert sidecar.read_text(encoding="utf-8") == data
 
@@ -111,6 +112,20 @@ def test_trace_from_another_session_is_not_trusted(tmp_path, capsys):
     )
     assert main([str(video), "--roi", "60", "0", "10", "10"]) == 1
     assert "capture_offsets_us" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("marker", [None, 0, "false", False])
+def test_broken_capture_clock_metadata_never_falls_back_to_mp4(
+    tmp_path, capsys, marker
+):
+    video = signal_clip(tmp_path)
+    meta = {"session_id": video.stem, "capture_time_estimated": marker}
+    if marker is not False:
+        meta["capture_offsets_us"] = [i * 200_000 for i in range(80)]
+    video.with_suffix(".json").write_text(json.dumps(meta), encoding="utf-8")
+    assert main([str(video), "--roi", "60", "0", "10", "10"]) == 1
+    output = capsys.readouterr()
+    assert "capture" in output.err and "P=" not in output.out
 
 
 def test_no_measured_interval_must_not_report_calibration(tmp_path, capsys):
