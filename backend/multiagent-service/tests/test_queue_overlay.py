@@ -79,15 +79,60 @@ def test_first_congested_uses_base_once_and_releases(provider, graph, seconds, d
     assert graph.get_weight(12) == 0.01
     send(provider, seconds=seconds, at=NOW + timedelta(seconds=1))
     assert graph.get_weight(11) == pytest.approx(0.01 + delay / 3600)
-    send(provider, state="clear", at=NOW + timedelta(seconds=2))
+    send(provider, state="clear", queued=1, at=NOW + timedelta(seconds=2))
     assert graph.get_weight(11) == 0.01
     assert provider.snapshot().edges[11].winner_id is None
     assert provider.snapshot().cameras["A"].state == "clear"
 
 
-def test_queued_never_adds_delay_and_no_match_cached(graph, provider, caplog, monkeypatch):
+@pytest.mark.parametrize(
+    "state,queued,remaining,cycle,level,seconds",
+    [
+        ("clear", 0, 0, 120, "light", 0),
+        ("clear", 1, 0, None, "light", 0),
+        ("clear", 1, 1, 120, "moderate", 30),  # model clear, but not actually empty
+        ("clear", 2, 0, 120, "moderate", 30),
+        ("clear", 7, 0, 88, "moderate", 22),
+        ("clear", 8, 0, 120, "heavy", 120),
+        ("queued", 1, 1, None, "moderate", 30),
+        ("queued", 7, 2, 120, "moderate", 30),
+        ("queued", 8, 1, None, "heavy", 120),
+        ("congested", 1, 1, 88, "heavy", 88),
+        ("offline", 0, 0, None, None, 0),
+    ],
+)
+def test_traffic_tiers_do_not_change_wire_state(
+    provider, graph, state, queued, remaining, cycle, level, seconds
+):
+    payload = event(state=state, seconds=cycle, queued=queued, remaining=remaining)
+    provider.handle_event(QueueEvent.model_validate(payload))
+    camera = provider.snapshot().cameras["A"]
+    assert camera.model_dump(mode="json") == payload
+    assert camera.traffic_level == level
+    assert graph.get_weight(11) * 3600 == pytest.approx(36 + seconds)
+    assert graph.get_weight(12) == 0.01  # opposite direction
+    assert provider.snapshot().edges[11].winner_id == ("A" if seconds else None)
+
+
+def test_new_cycle_replaces_delay_even_when_clear_state_does_not_change(provider, graph):
+    for i, (queued, delay) in enumerate([(9, 120), (4, 30), (0, 0)]):
+        send(provider, state="clear", queued=queued, at=NOW + timedelta(seconds=i))
+        assert graph.get_weight(11) * 3600 == pytest.approx(36 + delay)
+
+
+def test_shared_edge_max_is_a_duration_not_a_tier(provider, graph):
+    send(provider, "A", seconds=50)
+    send(provider, "B", state="clear", queued=2, seconds=220)
+    assert provider.snapshot().edges[11].winner_id == "B"
+    assert graph.get_weight(11) * 3600 == pytest.approx(36 + 55)
+    send(provider, "B", state="offline", at=NOW + timedelta(seconds=1))
+    assert provider.snapshot().edges[11].winner_id == "A"
+    assert graph.get_weight(11) * 3600 == pytest.approx(36 + 50)
+
+
+def test_first_queued_adds_quarter_cycle_and_no_match_cached(graph, provider, caplog, monkeypatch):
     send(provider, state="queued")
-    assert graph.get_weight(11) == 0.01
+    assert graph.get_weight(11) * 3600 == pytest.approx(36 + 30)
     send(provider, "unmatched", approach_bearing_deg=180)
     assert "unmatched" in caplog.text
     assert "unmatched" not in provider.snapshot().cameras
@@ -106,11 +151,12 @@ def test_shared_max_winner_leaves_next_delay(graph, provider, withdraw):
     if withdraw == "stale":
         provider.expire_stale(NOW + timedelta(seconds=121))
     else:
-        send(provider, "A", withdraw, at=NOW - timedelta(seconds=45))
+        send(provider, "A", withdraw, queued=0, at=NOW - timedelta(seconds=45))
     snap = provider.snapshot()
     assert snap.edges[11].winner_id == "B"
     assert graph.get_weight(11) == pytest.approx(0.01 + 90 / 3600)
     if withdraw != "clear":
+        assert snap.cameras["A"].traffic_level is None
         assert not snap.cameras["A"].cycles
         assert snap.cameras["A"].consecutive_uncleared == 0
         assert snap.cameras["A"].snapshot_url is None
@@ -188,17 +234,19 @@ async def test_vd_rebuild_and_apply_refresh_base(provider, graph):
     assert graph.get_weight(11) == pytest.approx(0.012 + 120 / 3600)
     assert provider.snapshot().edges[11].base_hours == 0.012
     assert previous.edges[11].base_hours == 0.01
-    send(provider, state="clear", at=NOW + timedelta(seconds=1))
+    send(provider, state="clear", queued=1, at=NOW + timedelta(seconds=1))
     assert graph.get_weight(11) == 0.012
 
 
 def test_snapshot_isolated_including_zero_and_nested_cycles(provider):
+    send(provider, "B", state="clear", queued=1)
     body = event(state="queued")
     provider.handle_event(QueueEvent.model_validate(body))
     snap = provider.snapshot()
     body["cycles"].clear()
     send(provider, at=NOW + timedelta(seconds=1))
-    assert snap.edges[11].penalty_hours == 0
+    assert snap.edges[11].penalty_hours * 3600 == pytest.approx(30)
+    assert snap.cameras["B"].traffic_level == "light"
     assert snap.cameras["A"].state == "queued"
     assert snap.cameras["A"].cycles[0].queued_at_green_start == 3
     with pytest.raises(TypeError):
@@ -216,6 +264,8 @@ def test_tuning(monkeypatch, graph):
     assert graph.get_weight(11) == pytest.approx(0.01 + 120 / 3600)
     provider.expire_stale(NOW + timedelta(seconds=41))
     assert graph.get_weight(11) == 0.01
+    send(provider, state="queued", seconds=None, at=NOW + timedelta(seconds=1))
+    assert graph.get_weight(11) == pytest.approx(0.01 + 30 / 3600)
 
 
 @pytest.mark.asyncio

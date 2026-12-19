@@ -58,7 +58,7 @@ handler SHALL 依 `kafka-messaging` 的 `queue.event` 契約驗證 message key �
 - **THEN** SHALL 列出路口 node、候選 edge ID、道路名、方位角及端點座標供目視核對；若對應至路口內部短連接線而非目標進入路段，SHALL 修正座標／方向並重查，或另選路口
 
 ### Requirement: 回堵通行時間加成
-`main.py` SHALL 以 `QueueAwareWeightProvider`（`src/agents/queue_overlay.py`）包住 `TaipeiWeightProvider`，並把它交給 `run_periodic_vd_refresh()` 與 `kafka_runtime.set_weight_provider()`。攝影機狀態為 `congested` 時，其 approach edge 的權重 SHALL 為「基礎權重 + 加成」，加成為 `(cycle_length_s 或 QUEUE_DEFAULT_CYCLE_S) × QUEUE_PENALTY_CYCLES / 3600` 小時（預設 `QUEUE_DEFAULT_CYCLE_S = 120`、`QUEUE_PENALTY_CYCLES = 1.0`）；同一 edge 對應多支 `congested` 攝影機時只取最大一份，不累加；同值由 `camera_id` 字典序最小者提供。任何事件或逾時導致狀態改變時 SHALL 重算該 edge 的最大值；沒有生效者才回到基礎權重。基礎權重指內部 provider `apply_to_graph()` 寫入的權重：攝影機第一次對應到某條 edge 時，以當下的 `graph.get_weight()` 記錄；之後只在 `apply_to_graph()` 中、內部 provider 寫完之後更新。
+`main.py` SHALL 以 `QueueAwareWeightProvider`（`src/agents/queue_overlay.py`）包住 `TaipeiWeightProvider`，並把它交給 `run_periodic_vd_refresh()` 與 `kafka_runtime.set_weight_provider()`。攝影機的 `traffic_level` SHALL 與事件 `state` 分開，依最近一輪轉綠原車列及連續未消散次數決定。≥ 8 輛或連續至少兩輪未消散優先為 `heavy`（係數 1）；否則 0–1 輛、剩餘 0 且已消散才為 `light`（係數 0）；其餘為 `moderate`（係數 0.25）。`offline`、`stale` 等級為 `null`、不加時。其 approach edge 的權重 SHALL 為「基礎權重 + 加成」，加成為 `係數 × (cycle_length_s 或 QUEUE_DEFAULT_CYCLE_S) × QUEUE_PENALTY_CYCLES / 3600` 小時（預設 `QUEUE_DEFAULT_CYCLE_S = 120`、`QUEUE_PENALTY_CYCLES = 1.0`）；同一 edge 對應多支加時攝影機時只取最大一份，不累加；同值由 `camera_id` 字典序最小者提供。任何事件或逾時導致狀態改變時 SHALL 重算該 edge 的最大值；沒有生效者才回到基礎權重。基礎權重指內部 provider `apply_to_graph()` 寫入的權重：攝影機第一次對應到某條 edge 時，以當下的 `graph.get_weight()` 記錄；之後只在 `apply_to_graph()` 中、內部 provider 寫完之後更新。
 
 #### Scenario: 進入 congested
 - **WHEN** 某攝影機事件 `state = "congested"`、`cycle_length_s = 100`，其 approach edge 基礎權重為 0.01 小時
@@ -72,17 +72,22 @@ handler SHALL 依 `kafka-messaging` 的 `queue.event` 契約驗證 message key �
 - **WHEN** 收到其餘欄位均有效但 `cycle_length_s` 明確為 `null` 的 `congested` 事件（正常發布者必有兩個連續週期，不會產生此值）
 - **THEN** 消費端 SHALL 防禦性地以 `QUEUE_DEFAULT_CYCLE_S` 計算加成；若欄位不存在、為零或負數，仍 SHALL 依契約拒絕整筆
 
-#### Scenario: 只有一個週期未消散
-- **WHEN** 唯一對應的攝影機事件為 `queued`
-- **THEN** approach edge 權重 SHALL 維持基礎權重，SHALL NOT 加成
+#### Scenario: 首輪沒有實測週期
+- **WHEN** 使用預設設定，攝影機首次未消散，原車列 1–7 輛、`cycle_length_s=null`
+- **THEN** SHALL 為 `moderate`，立即加 30 秒；若 ≥ 8 輛則 SHALL 為 `heavy`、加 120 秒
 
-#### Scenario: 由 congested 恢復
-- **WHEN** 唯一加成中的攝影機收到 `state = "clear"` 的事件
-- **THEN** approach edge 權重 SHALL 立即回到基礎權重
+#### Scenario: 已消散仍按轉綠原車列分級
+- **WHEN** 某路段僅有一支攝影機，週期為 120 秒，本輪狀態 `clear` 且剩餘 0
+- **THEN** 原車列為 0–1、2–7、≥ 8 輛時 SHALL 分別套用 0、30、120 秒，取代舊加成而非累加
+- **AND** 若 1 輛仍未通過，即使分類器判為已消散，SHALL 至少套用普通車流的 30 秒
+
+#### Scenario: 連續未消散優先於車數
+- **WHEN** 原車列僅一輛但連續第二輪未消散，實測週期 88 秒
+- **THEN** SHALL 為 `heavy`、加 88 秒，不再另加首次的 ¼ 週期
 
 #### Scenario: 共用路段的最大加成退場
 - **WHEN** 同一條 edge 上 A 與 B 分別有 120 與 90 秒的有效加成
-- **THEN** 該 edge SHALL 只加 120 秒；A 消散、中斷或過期後，SHALL 立即改加 B 的 90 秒，B 也失效後才回到基礎權重
+- **THEN** 該 edge SHALL 只加 120 秒；A 降為稀少、中斷或過期後，SHALL 立即改加 B 的 90 秒，B 也失效後才回到基礎權重
 
 ### Requirement: 加成不被 VD 重算覆蓋也不累加
 VD 重算呼叫 `QueueAwareWeightProvider.apply_to_graph()` 時，系統 SHALL 先讓內部 provider 寫入新的基礎權重、更新 approach edge 的基礎權重紀錄，再對生效中的加成重新疊加。系統 SHALL NOT 把已含加成的權重記為基礎權重。
@@ -112,16 +117,21 @@ VD 重算呼叫 `QueueAwareWeightProvider.apply_to_graph()` 時，系統 SHALL �
 
 ### Requirement: 路線結果附帶回堵資訊
 `plan_optimal_route()` 的每條路線 SHALL 附上以下欄位，且 SHALL 一律輸出（沒有回堵資訊時為預設值）：
-- `queue_delay_min`：該路線經過的 各 edge 的實際加成各計一次（先累加原始值，再換算分鐘、四捨五入至小數點後 2 位），沒有時為 0。`estimated_time_min` SHALL 已包含這段延遲。
-- `queue_cameras`：approach edge 出現在該路線上的攝影機，依路線順序、同一 edge 再按 `camera_id` 排列，每筆包含 `camera_id`、`name`、`latitude`、`longitude`、`state`（`clear` / `queued` / `congested` / `offline` / `stale`）、`consecutive_uncleared`、`penalty_min`（本攝影機實際貢獻的分鐘數，僅最大值勝者非零，取小數 2 位）、`cycles`（0–2 筆，欄位同 `queue.event`）、`snapshot_url`（可為 `null`）、`observed_at`、`approach_coordinates`（該路線實際經過的那條 approach edge 的形狀，`[lat, lng]` 陣列；有 edge 幾何時用幾何，否則用兩端點）。
+- `time_breakdown`：`driving_seconds`（行駛）、`signal_count`（途中號誌數）、`signal_seconds`（號誌停等）、`queue_seconds`（CCTV 加時）。三項秒數由本次搜尋的原始成本分解，精確至毫秒；`estimated_time_min` 由未四捨五入的總時間換算。
+- `queue_delay_min`：該路線經過的各 edge 的實際加成各計一次（先累加原始值，再換算分鐘、四捨五入至小數點後 2 位），沒有時為 0。`estimated_time_min` SHALL 已包含這段延遲。
+- `queue_cameras`：approach edge 出現在該路線上的攝影機，依路線順序、同一 edge 再按 `camera_id` 排列，每筆包含 `camera_id`、`name`、`latitude`、`longitude`、`state`（`clear` / `queued` / `congested` / `offline` / `stale`）、`traffic_level`（`light` / `moderate` / `heavy` / `null`）、`consecutive_uncleared`、`penalty_min`（本攝影機實際貢獻的分鐘數，僅最大值勝者非零，取小數 2 位）、`cycles`（0–2 筆，欄位同 `queue.event`）、`snapshot_url`（可為 `null`）、`observed_at`、`approach_coordinates`（該路線實際經過的那條 approach edge 的形狀，`[lat, lng]` 陣列；有 edge 幾何時用幾何，否則用兩端點）。
 - `offline` 與 `stale` 的 `queue_cameras` 項目 SHALL 保留最後的 `observed_at`，但 `penalty_min` 與 `consecutive_uncleared` 為 0、`cycles=[]`、`snapshot_url=null`。
+
+#### Scenario: 途中號誌與 CCTV 分列
+- **WHEN** 預設每節點 20 秒，起點、終點及途中 8 個節點有號誌，行駛 197.3 秒，CCTV 加時 30 秒
+- **THEN** SHALL 只計 8 個途中節點、停等 160 秒，與行駛及 CCTV 合計 387.3 秒，A*、排序與 ETA 使用同一成本；未訂閱時仍 SHALL 顯示 160 秒號誌且 CCTV 為 0
 
 #### Scenario: 路線經過回堵路段
 - **WHEN** 第 2 條路線經過一條加成 2 分鐘的 approach edge
 - **THEN** 該路線的 `queue_delay_min` SHALL 為 2.0，`queue_cameras` SHALL 包含該攝影機且 `penalty_min` 為 2.0
 
 #### Scenario: 路線經過正常路口
-- **WHEN** 路線經過狀態為 `clear` 的攝影機 approach edge
+- **WHEN** 路線經過等級為 `light` 的攝影機 approach edge
 - **THEN** `queue_cameras` SHALL 包含該攝影機、`penalty_min` 為 0，`queue_delay_min` SHALL 不因它增加
 
 #### Scenario: 共用進入路段的延遲只計一次
@@ -133,10 +143,10 @@ VD 重算呼叫 `QueueAwareWeightProvider.apply_to_graph()` 時，系統 SHALL �
 
 規劃 SHALL 在第一個 await 之前同步完成候選路線、原路線與未四捨五入的成本比較。快照有加成時，使用 `astar()`、`weight_overrides`（把加成 edge 設回基礎權重）及最終 `raw_routes` 相同的起訖 node 與 bbox 算原路線，不改寫 graph。車程與 `estimated_time_min` 都用 `route_cost_hours()`（含路徑內部號誌停等）。之後僅依快照、已計算的成本和靜態幾何產生回堵欄位。
 
-原路線經過加成路段時，頂層 `queue_baseline` SHALL 包含 `edges`、`coordinates`、`polyline`、`estimated_time_min`（原路線含回堵）、`estimated_time_min_without_queue`（扣除每條 edge 的實際加成）、`rerouted`（含回堵的原路線比 `routes[0]` 慢 **超過** 1 秒）與 `queue_cameras`（原路線上 `congested` 的攝影機，欄位與各路線相同，含原路線的 `approach_coordinates`）。
+原路線經過加成路段時，頂層 `queue_baseline` SHALL 包含 `edges`、`coordinates`、`polyline`、`estimated_time_min`（原路線含回堵）、`estimated_time_min_without_queue`（扣除每條 edge 的實際加成）、`rerouted`（含回堵的原路線比 `routes[0]` 慢 **超過** 1 秒）與 `queue_cameras`（原路線上 `moderate` 或 `heavy` 的攝影機，欄位與各路線相同，含原路線的 `approach_coordinates`）。
 
 #### Scenario: 回堵造成改道
-- **WHEN** 原路線經過 `congested` 路段，加成後另一條路比原路線快超過 1 秒
+- **WHEN** 原路線經過 `moderate` 或 `heavy` 路段，加成後另一條路比原路線快超過 1 秒
 - **THEN** `queue_baseline.rerouted` SHALL 為 `true`，`queue_baseline.estimated_time_min` SHALL 大於 `estimated_time_min_without_queue`
 - **AND** 即使建議路線完全不經過該鏡頭，`queue_baseline.queue_cameras` 仍 SHALL 含該鏡頭；建議路線的延遲及攝影機清單 SHALL NOT 因此增加
 
@@ -154,7 +164,7 @@ VD 重算呼叫 `QueueAwareWeightProvider.apply_to_graph()` 時，系統 SHALL �
 
 #### Scenario: 規劃途中收到事件
 - **WHEN** `plan_optimal_route()` 正在等待資料庫查詢時，主迴圈處理了一筆讓原本 `queued` 的攝影機進入 `congested` 的事件或執行了 VD 重算
-- **THEN** 這次回應的 `estimated_time_min`、`queue_delay_min`、`queue_cameras` 與 `queue_baseline` SHALL 仍全部依規劃開始時的快照，彼此一致
+- **THEN** 這次回應的 `estimated_time_min`、`time_breakdown`、`queue_delay_min`、`queue_cameras` 與 `queue_baseline` SHALL 仍全部依規劃開始時的快照，彼此一致
 
 #### Scenario: 不修改 graph
 - **WHEN** 有加成時呼叫 `plan_optimal_route()`，期間沒有其他事件、VD 重算或過期工作改寫 graph

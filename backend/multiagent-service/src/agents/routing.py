@@ -564,16 +564,19 @@ def _reconstruct(
 # ---------- Top-K penalty-based ----------
 
 
+def _interior_signal_count(graph: RoadGraph, nodes: list[int]) -> int:
+    return sum(
+        1 for nid in nodes[1:-1]
+        if (n := graph.nodes.get(nid)) is not None and n.has_signal
+    )
+
+
 def route_cost_hours(graph: RoadGraph, nodes: list[int], edges: list[int]) -> float:
     """Travel time of a path under the cost model A* searches with: live edge
     weights + SIGNAL_PENALTY_HR per signalised *interior* node (start and end
     nodes never wait). Used for ranking, ETA and parking attachment."""
     edge_cost = sum(graph.get_weight(eid) for eid in edges)
-    signals = sum(
-        1 for nid in nodes[1:-1]
-        if (n := graph.nodes.get(nid)) is not None and n.has_signal
-    )
-    return edge_cost + signals * SIGNAL_PENALTY_HR
+    return edge_cost + _interior_signal_count(graph, nodes) * SIGNAL_PENALTY_HR
 
 
 def find_top_k_routes(
@@ -776,7 +779,7 @@ def _route_coordinates(graph: RoadGraph, nodes: list[int]) -> list[list[float]]:
 
 def _queue_cameras(
     graph: RoadGraph, snapshot: QueueSnapshot, edges: list[int],
-    geometries: dict[int, list[tuple[float, float]]], *, congested_only: bool = False,
+    geometries: dict[int, list[tuple[float, float]]], *, delayed_only: bool = False,
 ) -> list[dict]:
     cameras = []
     for eid in dict.fromkeys(edges):
@@ -789,12 +792,14 @@ def _queue_cameras(
         )
         for cid in delay.camera_ids:
             camera = snapshot.cameras[cid]
-            if congested_only and camera.state != "congested":
+            level = camera.traffic_level
+            if delayed_only and level not in ("moderate", "heavy"):
                 continue
             cameras.append({
                 "camera_id": cid, "name": camera.name,
                 "latitude": camera.latitude, "longitude": camera.longitude,
-                "state": camera.state, "consecutive_uncleared": camera.consecutive_uncleared,
+                "state": camera.state, "traffic_level": level,
+                "consecutive_uncleared": camera.consecutive_uncleared,
                 "cycles": list(camera.cycles), "observed_at": camera.observed_at,
                 "snapshot_url": camera.snapshot_url, "approach_coordinates": shape,
                 "penalty_min": round(delay.penalty_hours * 60, 2) if cid == delay.winner_id else 0.0,
@@ -823,7 +828,7 @@ async def plan_optimal_route(
     `user_id` is reserved for PersonalizedWeightProvider; Phase 1 ignores it.
     """
     from src.agents.queue_overlay import EMPTY_SNAPSHOT
-    from src.mcp_servers.routing_tool import QueueBaseline, RouteItem, RouteResponse
+    from src.mcp_servers.routing_tool import QueueBaseline, RouteItem, RouteResponse, TimeBreakdown
 
     _ = user_id
 
@@ -904,6 +909,21 @@ async def plan_optimal_route(
 
     # Do not yield until every cost and the rerouting decision have been fixed.
     original = _compare_without_queue(graph, snapshot, start_id, end_id, bbox, raw_routes[0][2])
+    timings = []
+    for nodes, edges, cost_hours in raw_routes:
+        # The ranked cost already includes both waits. Split it before rounding
+        # rather than re-reading mutable edge weights after the DB queries.
+        signals = _interior_signal_count(graph, nodes)
+        signal_hours = signals * SIGNAL_PENALTY_HR
+        queue_hours = snapshot.delay_hours(edges)
+        driving_hours = max(0.0, cost_hours - signal_hours - queue_hours)
+        breakdown = TimeBreakdown(
+            driving_seconds=round(driving_hours * 3600, 3),
+            signal_count=signals,
+            signal_seconds=round(signal_hours * 3600, 3),
+            queue_seconds=round(queue_hours * 3600, 3),
+        )
+        timings.append((breakdown, round(queue_hours * 60, 2)))
 
     # Aggregate edges -> one DB query for speed cameras.
     all_edge_ids = {eid for _, edges, _ in raw_routes for eid in edges}
@@ -940,6 +960,7 @@ async def plan_optimal_route(
 
     routes_out: list[RouteItem] = []
     for idx, (nodes, edges, cost_hours) in enumerate(raw_routes):
+        breakdown, queue_delay_min = timings[idx]
         edge_objs = [graph.edges[eid] for eid in edges]
         road_names = _dedupe_preserve_order([e.road_name for e in edge_objs if e.road_name])
         distance_km = sum(e.length_km for e in edge_objs)
@@ -961,7 +982,8 @@ async def plan_optimal_route(
                 polyline=build_route_polyline(graph, nodes, edges, geometries),
                 road_names=road_names,
                 estimated_time_min=round(cost_hours * 60.0, 2),
-                queue_delay_min=round(snapshot.delay_hours(edges) * 60, 2),
+                time_breakdown=breakdown,
+                queue_delay_min=queue_delay_min,
                 queue_cameras=_queue_cameras(graph, snapshot, edges, geometries),
                 distance_km=round(distance_km, 3),
                 speed_cameras=cameras,
@@ -980,7 +1002,7 @@ async def plan_optimal_route(
             estimated_time_min_without_queue=round((original.cost_hours - original.delay_hours) * 60, 2),
             rerouted=original.rerouted,
             queue_cameras=_queue_cameras(
-                graph, snapshot, original.edges, geometries, congested_only=True,
+                graph, snapshot, original.edges, geometries, delayed_only=True,
             ),
         )
     return RouteResponse(routes=routes_out, queue_baseline=baseline).model_dump()

@@ -19,7 +19,7 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.agents.queue_event import QueueCycle, QueueState
+from src.agents.queue_event import QueueCycle, QueueState, TrafficLevel
 from src.agents.routing import plan_optimal_route
 from src.kafka import runtime as kafka_runtime
 
@@ -47,6 +47,7 @@ class QueueCamera(BaseModel):
     latitude: float
     longitude: float
     state: QueueState
+    traffic_level: TrafficLevel | None = None
     consecutive_uncleared: int
     penalty_min: float
     cycles: list[QueueCycle]
@@ -65,6 +66,15 @@ class QueueBaseline(BaseModel):
     queue_cameras: list[QueueCamera] = Field(default_factory=list)
 
 
+class TimeBreakdown(BaseModel):
+    """Components already included in the route ETA, in seconds."""
+
+    driving_seconds: float
+    signal_count: int
+    signal_seconds: float
+    queue_seconds: float
+
+
 class RouteItem(BaseModel):
     """One route alternative in `RouteResponse.routes`."""
 
@@ -81,6 +91,7 @@ class RouteItem(BaseModel):
     )
     road_names: list[str] = Field(default_factory=list, description="Deduplicated road names")
     estimated_time_min: float = Field(description="Estimated travel time in minutes (live-weighted)")
+    time_breakdown: TimeBreakdown | None = None
     distance_km: float = Field(description="Total route distance in km")
     queue_delay_min: float = Field(default=0.0, description="Already included in estimated_time_min")
     queue_cameras: list[QueueCamera] = Field(default_factory=list)

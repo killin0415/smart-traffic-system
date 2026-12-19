@@ -94,6 +94,7 @@ class TestRouteResponseSchema:
         assert dumped["error"] is None
         route = dumped["routes"][0]
         assert route["queue_cameras"] == [] and route["queue_delay_min"] == 0.0
+        assert route["time_breakdown"] is None
         assert set(route.keys()) >= {
             "path",
             "edges",
@@ -116,15 +117,17 @@ class TestRouteResponseSchema:
             "cycles", "observed_at", "snapshot_url",
         )}
         points = [[25, 121.499], [25, 121.5]]
-        camera.update(approach_coordinates=points, penalty_min=2.0)
+        camera.update(approach_coordinates=points, traffic_level="heavy", penalty_min=2.0)
         common = dict(edges=[10], coordinates=points, polyline=points, queue_cameras=[camera],
                       estimated_time_min=3)
-        route = dict(**common, path=[1, 2], distance_km=0.1, queue_delay_min=2)
+        times = dict(driving_seconds=60, signal_count=0, signal_seconds=0, queue_seconds=120)
+        route = dict(**common, path=[1, 2], distance_km=0.1, queue_delay_min=2, time_breakdown=times)
         comparison = dict(**common, estimated_time_min_without_queue=1.0, rerouted=False)
         dumped = RouteResponse(routes=[route], queue_baseline=comparison).model_dump()
         assert dumped["queue_baseline"] == comparison
         assert dumped["routes"][0]["queue_cameras"] == [camera]
         assert dumped["routes"][0]["queue_delay_min"] == 2.0
+        assert dumped["routes"][0]["time_breakdown"] == times
 
 
 # ---------- plan_route tool function ----------

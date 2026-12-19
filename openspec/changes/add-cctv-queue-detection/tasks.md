@@ -72,7 +72,7 @@
 - [x] 7.2 `run_periodic_queue_expiry(provider, interval_s=30)`（放在 `queue_overlay.py`）：每次呼叫 `expire_stale()`，例外只記 log 不中斷迴圈
 - [x] 7.3 測試 `tests/test_queue_overlay.py`：
   - 對應：對應成功、方位角跨 0°、方位角不符、對應不到；以合成路網測 3.3 工具列出的候選與正式對應相同。
-  - 加成：事件到達立即寫入、第一筆就是 `congested`、防禦性處理 `cycle_length_s=null`、`queued` 不加成、消散復原；相同 edge 最大值、同值決勝及勝者離線／消散／逾時後改套次大值。
+  - 加成：事件到達立即寫入、第一筆就是 `congested`、防禦性處理 `cycle_length_s=null`、`queued` 至少加 ¼ 週期、稀少且清空才復原；相同 edge 最大值、同值決勝及勝者離線／消散／逾時後改套次大值。
   - VD 重算與時序：新基礎權重加成、重複事件不累加或續期、過期與剛好 300 秒、較舊事件被略過、延遲的 `offline` 立即退場、離線後不變 `stale` 且舊事件不能復活加成。
   - `snapshot()` 包含零加成鏡頭，後續事件或 `cycles` 變動不污染快照；`run_periodic_queue_expiry()` 執行一輪呼叫 `expire_stale()`，單次例外不終止迴圈。
 - [x] 7.4 `src/kafka/consumer.py`：註冊 `handle_queue_event`、`_POOL_SIZES["queue.event"] = 1`、維持 `DEFAULT_SUBSCRIBE_TOPICS`；驗證 key、13 欄及巢狀週期，錯誤記 WARNING 並略過；通過後以 `_run_async()` 排回主迴圈。
@@ -99,17 +99,24 @@
 - [x] 9.1 `src/types/api.ts` 新增 `QueueCycle`、`QueueCamera`（`snapshotUrl` 可空）、`QueueBaseline`（含 `polyline?`、`queueCameras?`）；`RouteItem` 加 `queueDelayMin?`、`queueCameras?`；`RouteResponse` 加可空的 `queueBaseline?`
 - [x] 9.2 `src/store/index.ts` 新增 `selectedQueueCameraId` 與 setter；`setCurrentRoute`（含清空、一般結果及 `anchorMarkers`）、`setSelectedRouteIndex`、`setOriginMarker`、`setDestMarker`、`setOriginText`、`setDestText` 都同步清空選擇。`src/store/index.test.ts` 覆蓋六個動作與文字相同時維持原狀的兩個分支
 - [x] 9.3 新增 `src/lib/queueOverlay.ts` 與 `src/lib/queueOverlay.test.ts`：狀態顏色、回堵路段、原路線形狀（`polyline` 不足 2 點退回 `coordinates`）、有比較物件即合併兩處鏡頭並以 `cameraId` 去重（虛線才受 `rerouted` 限制），兼容舊回應
-- [x] 9.4 `src/components/MapView.tsx`：畫出 CCTV marker、紅色回堵路段、有比較時的原路線回堵鏡頭及 `rerouted=true` 時的原路線虛線，調整視野。點選開啟詳情，事件不應誤觸選點；路線清除後移除回堵圖層。新增 `src/components/MapView.test.tsx`，以替身驗證圖層、點擊、完全繞開時的原路線鏡頭（含恰差 1 秒、無虛線時仍可點選且延遲不重算）、切換與清空
+- [x] 9.4 `src/components/MapView.tsx`：畫出 CCTV marker、依等級標色的加時路段、有比較時的原路線回堵鏡頭及 `rerouted=true` 時的原路線虛線，調整視野。點選開啟詳情，事件不應誤觸選點；路線清除後移除回堵圖層。新增 `src/components/MapView.test.tsx`，以替身驗證圖層、點擊、完全繞開時的原路線鏡頭（含恰差 1 秒、無虛線時仍可點選且延遲不重算）、切換與清空
 - [x] 9.5 在 `src/App.tsx` 掛載 `src/components/QueueDetailPanel.tsx`：顯示名稱、狀態、0–2 輪有效週期、改道前後車程與「僅供比較」附註。圖片附 URL 編碼的 `observedAt` 指定判讀定格，無 URL 不發請求，載入失敗顯示替代文字；處理離線、過期與關閉
-- [x] 9.6 `src/components/RouteSummary.tsx`：只在選中路線 `queueDelayMin > 0` 時顯示「含路口回堵 +N 分鐘」，不重複加入原路線延遲
+- [x] 9.6 `src/components/RouteSummary.tsx`：顯示選中路線的行駛、號誌與 CCTV 加時明細（缺明細相容舊回應），不重複加入原路線延遲
 - [x] 9.7 `src/components/QueueDetailPanel.test.tsx`（`rerouted` true／false、原路線鏡頭、offline／stale、無週期／URL、圖片參數、舊連結 404 不回退與載入失敗、關閉按鈕）與 `src/components/RouteSummary.test.tsx`（有／無延遲、缺欄位）；在 `frontend/` 執行 `npm test` 和 `npm run build`
 
 ## 10. 整合驗收與 Demo（第 4 週）
 
 - [x] 10.1 啟動 Compose，確認 `queue.event` 已建立並訂閱、控制 API 僅綁 `127.0.0.1:8010`。Vite 與 nginx 都要驗證快照 GET 保留 `observedAt`、其他 `/cctv/` 路徑及方法（含三個控制 POST）回 404 且未送上游。另不啟動 cctv-service，確認 nginx 照常啟動、合法快照回 502，首頁與 `/api/` 正常
-- [ ] 10.2 固定可改道的配送起訖點，分別在各次判讀後重新查詢。先重播正常片段，再切換至至少 3 個連續未消散週期的素材：首輪無加成、第二輪觸發、第三輪仍可展示；確認改道後可點原路線鏡頭、週期／車程正確，循環首輪回 `queued` 且只見一筆。另操作切換路線、重新選點與編輯起訖文字，確認面板關閉
+- [ ] 10.2 固定可改道的配送起訖點，分別在各次判讀後重新查詢。先重播正常片段，再切換至至少 3 個連續未消散週期的素材：首輪 1–7 輛未消散加 ¼ 週期（≥ 8 輛加 1 週期）、第二輪與第三輪均加 1 週期；確認改道後可點原路線鏡頭、週期／車程正確，循環首輪回 `queued` 且只見一筆。另操作切換路線、重新選點與編輯起訖文字，確認面板關閉
 - [x] 10.3 分開驗收：① 回堵時 POST `stop`，消費端收到 `offline` 後重查，確認立即移除加成、顯示中斷且沒有遲到事件復活；② 重新建立回堵後模擬靜默斷訊（不發 `offline`），超過 `QUEUE_STALE_S` 後等下次檢查再查，確認 `stale`；③ 有 `signal_roi` 時驗證單段即時接受、正常結束發 `segment_ended` 並撤銷該來源的加成，失敗案例用假來源驗證回 idle
 - [ ] 10.4 檢視評估報告中的誤判週期，整理原因（遮擋、ID 切換、機車漏檢等），寫入 `reports/evaluation.md` 的分析段落
 - [x] 10.5 更新 `references/system-architecture.md` 的架構圖，加入 cctv-service 與 `queue.event`
 - [x] 10.6 錄製 Demo 影片（只呈現去識別化的辨識畫面），說明程式與操作流程
 - [x] 10.7 歸檔前依 D5 核對 `astar-routing` 與 `weight-provider` 對基礎權重及回堵加成的描述；若相依 change 尚未歸檔，留給最後一次歸檔的核對清單，避免覆蓋已生效的權重規則
+
+## 11. 三級車流與車程明細（追加確認）
+
+- [x] 11.1 保留事件狀態機，依 D5 測試車數臨界、未消散優先序、週期缺值、共用與退場；同一費用用於 A*、排序、ETA 與原路線比較
+- [ ] 11.2 由同一次查詢產生 `time_breakdown` 與 `traffic_level`，測試 20 秒途中號誌、零鏡頭、改道、等待 DB 期間資料刷新與舊版 route/chat 相容性
+- [ ] 11.3 前端顯示所選路線三項明細、三級標記與實際加時，測試 30 秒、舊版回應、共用與繞路、斷線狀態
+- [ ] 11.4 以隔離範例核對三級、改道與撤銷，更新驗收記錄。白天選點及號誌候選值另存，實拍不接正式加時，不抵扣 3.x、6.4、10.2 或 10.4 的現場要求

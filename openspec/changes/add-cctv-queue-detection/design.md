@@ -7,14 +7,14 @@
 限制：
 - 臺北市 CCTV 由 TDX 提供清單，每支附 `https://hls.bote.gov.taipei/live/index.html?id=NNN` 播放頁。播放頁每次載入限看 150 秒，伺服器有 HTTP 429 限流；長期連續介接須另向交通管制工程處申請。
 - 例如號誌週期 120 秒、綠燈 30 秒時，兩次完整綠燈已需 150 秒，再加追蹤器暖機就放不進單段影片。
-- 一人開發、期末專題四週。重點是在 Demo 中穩定重現「正常不改道、回堵才改道、斷線退回 VD」，以及資料集上可量化的 MAE／F1。
+- 一人開發、期末專題四週。重點是在 Demo 中穩定重現「稀少不加時、普通或繁重可能改道、斷線撤回該鏡頭加時」，以及資料集上可量化的 MAE／F1。
 - multiagent-service 的 Docker image 目前沒有 PyTorch；YOLO 會帶入大型相依套件。
 
 ## Goals / Non-Goals
 
 **Goals:**
 - 以單一路口、單一行車方向，判讀每個號誌週期的原車列是否消散。
-- 只在連續至少兩個週期都未消散時調高路段通行時間；收到有效的中斷事件或檢查出過期時，立即撤銷該攝影機的加成。
+- 按最近一輪轉綠原車列及未消散狀態推算三級車流成本；收到有效的中斷事件或檢查出過期時，立即撤銷該攝影機的加成。
 - 路線結果帶出回堵依據（辨識畫面、兩個週期的車數、改道前後車程），供前端呈現。
 - 提供可重現的資料集切分、訓練與評估流程，產出 MAE 與 F1 報告。
 
@@ -70,7 +70,8 @@
 - **選擇**：`backend/multiagent-service/src/agents/queue_overlay.py` 新增 `QueueAwareWeightProvider(inner, graph)`，實作現有 `WeightProvider` Protocol 並包住 `TaipeiWeightProvider`：
   - `rebuild()`、`get_speed()` 直接轉呼叫內部 provider。
   - 內部狀態：每支攝影機的最新事件與對應的 approach edge、每條 approach edge 的「基礎權重」`_base[edge_id]`。
-  - 每支 `congested` 攝影機的候選加成為 `cycle_length_s × QUEUE_PENALTY_CYCLES / 3600` 小時（預設 1.0 倍）。正常第二輪必有實測週期；只有防禦性處理缺值 `null` 才用 `QUEUE_DEFAULT_CYCLE_S`（預設 120 秒），不接受缺欄、零或負值。每條 edge 只取未四捨五入的最大值，同值取 `camera_id` 字典序最小者。只有勝者的 `penalty_min` 記實際加成，其他攝影機為 0。任一來源退出時重算最大值，沒有其他貢獻者才退回基礎權重。
+  - **車流與消散分開**：`queue.event` 的 13 欄與 D4 狀態機不變。只看 `cycles[-1]` 的轉綠原車列，不算後續到車。≥ 8 輛或連續至少 2 輪未消散為 `heavy`（1 週期）；其餘 0–1 輛且剩餘為零、判讀已消散才是 `light`（0）；其餘為 `moderate`（¼ 週期），包括 2–7 輛已消散、首次未消散或仍有殘車。`offline` / `stale` 無等級、無加時。`clear` 不等於 `light`。
+  - 候選加成為 `等級係數 × (cycle_length_s 或 QUEUE_DEFAULT_CYCLE_S) × QUEUE_PENALTY_CYCLES / 3600` 小時（預設 1.0 倍）。第一輪或缺實測值 `null` 時使用預設 120 秒，不接受缺欄、零或負值。每條 edge 只取未四捨五入的最大值，同值取 `camera_id` 字典序最小者。只有勝者的 `penalty_min` 記實際加成，其他攝影機為 0。任一來源退出時重算最大值，沒有其他貢獻者才退回基礎權重。
 - **權重寫入時機**（兩條路徑都直接寫進 graph）：
   1. **收到事件時**：`handle_event()` 更新攝影機狀態後，立刻對受影響的 edge 寫入 `_base + 加成`（或 `_base`）。`expire_stale()` 移除加成時也一樣立即寫回。
   2. **VD 重算時**：`apply_to_graph(graph)` 先呼叫內部 provider 的 `apply_to_graph()`（寫入新的基礎權重並重算速度上界），再以 `graph.get_weight()` 更新所有 `_base`，最後對有加成的 edge 寫入 `_base + 加成`。
@@ -94,9 +95,10 @@
 - **快照**：`plan_optimal_route()` 在第一次 `find_top_k_routes()` 前呼叫 `snapshot()`（無此方法視為空快照）。快照包括每條已對應 edge 的 ID、基礎權重、實際加成（含 0）、全部 `camera_ids` 及勝者 ID（可空），以及對應攝影機的不可變副本（含未加成者）：ID、名稱、座標、狀態、連續數、`cycles`、`snapshot_url`、`observed_at`。巢狀陣列也不能引用可變狀態。
 - 快照、最終 bbox 的搜尋與原路線計算都在 `plan_optimal_route()` 第一個 await 前同步完成。其後只用快照、已算好的成本、靜態拓撲及 DB 附加資料（測速、停車、幾何），不再讀可變權重或即時攝影機狀態。`queue_delay_min` 對經過的每條 edge 加總一次後才轉分鐘、取小數 2 位；不累加攝影機的顯示值。
 - **原路線**：快照中有加成時，以 `astar(graph, start_id, end_id, weight_overrides={加成 edge: 基礎權重}, search_box=bbox)` 算出「不考慮回堵」的原路線，`bbox` 與產生最終 `raw_routes` 的那次相同，不修改 graph。
-- **車程**：一律用 `route_cost_hours()`（edge 權重加總 + 路徑內部號誌停等），與 A* 搜尋、`find_top_k_routes()` 排序、`estimated_time_min` 是同一個成本模型。原路線在回堵下的車程 = `route_cost_hours(原路線)`；不含回堵的車程 = 上式減去原路線經過的加成總和。
+- **車程**：一律用 `route_cost_hours()`（edge 權重加總 + 路徑內部號誌停等），與 A* 搜尋、`find_top_k_routes()` 排序、`estimated_time_min` 是同一個成本模型。維持 `SIGNAL_PENALTY_SECONDS` 預設 20 秒，只計路徑內部 `has_signal` 節點，不依間距合併，不套用其他 change 的密度係數。原路線在回堵下的車程 = `route_cost_hours(原路線)`；不含回堵的車程 = 上式減去原路線經過的加成總和。
+- **時間明細**：候選路線成本固定後、第一次等待 DB 之前拆出 `time_breakdown`：`signal_count`、`signal_seconds`、`queue_seconds` 及 `driving_seconds`（未四捨五入總秒數扣除號誌與該路線快照加時）。API 的秒數保留至毫秒，`estimated_time_min`、`queue_delay_min` 仍由原始值獨立取小數 2 位。
 - **`rerouted`**：以未四捨五入的成本比較，`原路線在回堵下的車程 − routes[0] 的車程 > 1 秒` 才為 `true`；同分、剛好 1 秒或更小的差距均為 `false`，不因路徑 ID 不同而誤報。
-- 原路線經過加成中的 edge 時才回傳 `queue_baseline`（原路線 edge 幾何一起載入），並將該路線回堵路段的攝影機以同一快照填入 `queue_baseline.queue_cameras`。否則回 `null`。改道後建議路線可能完全繞開該鏡頭，地圖仍須能由原路線點開依據；以 `camera_id` 去重，不將原路線的延遲算進建議路線。
+- 原路線經過加成中的 edge 時才回傳 `queue_baseline`（原路線 edge 幾何一起載入），並將該路線上所有 `moderate`、`heavy` 攝影機以同一快照填入 `queue_baseline.queue_cameras`。否則回 `null`。改道後建議路線可能完全繞開該鏡頭，地圖仍須能由原路線點開依據；以 `camera_id` 去重，不將原路線的延遲算進建議路線。
 
 ### D8. 執行緒與事件迴圈
 
@@ -135,6 +137,7 @@
 ### D11. 回堵詳情面板與辨識畫面代理
 
 - `src/App.tsx` 掛載 `QueueDetailPanel`，由選中路線與 `queueBaseline` 內的鏡頭查找 `selectedQueueCameraId`。有比較物件就合併兩者的鏡頭，即使恰差 1 秒、路徑不同但 `rerouted=false` 也能點選原回堵路段；只有虛線與改道文案依 `rerouted` 決定。`setCurrentRoute`（含聊天回應）、`setSelectedRouteIndex`、`setOriginMarker`、`setDestMarker` 和起訖文字改變時的 `setOriginText`、`setDestText` 都同步清空選擇；相同文字不重置。狀態與車程來自上次查詢，不自動推播；Demo 每次觀測都重查同一組起訖點。
+- `RouteSummary` 分列所選路線的行駛、途中號誌節點數 × 每節點秒數、CCTV 加時，零秒也顯示；明細缺失時不猜測。`trafficLevel` 控制地圖顏色與車流文案，面板另列消散狀態與該鏡頭實際貢獻，僅勝者著色路段；舊訊息才依 `state` 著色。
 - `offline`、`stale` 的 `snapshot_url` 為 `null`，不發圖片請求。其他狀態的 `queue_cameras[].snapshot_url` 為相對路徑 `/cctv/cameras/{camera_id}/snapshot.jpg`。
 - 面板加上 `?observedAt=<事件時間>`（URL 編碼，兩種代理均保留查詢參數）。每台攝影機除了最新影格，只保留最近一次綠燈結束的去識別化定格與事件時間，發布前一起更新。參數匹配才回該定格；被取代、已停止或切換來源回 404，前端提示重查，不拿其他畫面代替。僅不帶參數的預覽端點回最新影格。
 - **操作與展示分開**：Compose 將 `cctv-service` 加入 `traffic-net`，僅發佈 `127.0.0.1:8010:8010`。操作者在主機直接呼叫 `http://127.0.0.1:8010` 的控制 API。即使 `FRONTEND_BIND` 開放給其他裝置，前端也只能讀取去識別化的畫面。
@@ -160,7 +163,7 @@
 - [追蹤 ID 切換造成剩餘車數高估] → 使用 Deep SORT 外觀特徵（`embedder="mobilenet"`）降低切換；MAE 直接量測這個誤差，決策樹也能吸收部分偏差。
 - [CCTV 畫面解析度低或角度不佳，機車辨識差] → 選攝影機時先確認畫面涵蓋停止線與停等區；評估報告列出各車種的已確認追蹤數量，並人工檢視誤判週期的原因，作為後續微調的依據。
 - [測試集正類只有 5 個時 F1 波動大（錯 1 個就差約 0.1）] → 報告同時列出 TP／FP／FN 數量，讓讀者看得到樣本數；錄製時盡量讓測試集有 8 個以上未消散週期。
-- [加成值是固定一個週期，不是實測延誤] → 計畫書已註明車程差只用於比較路線；`QUEUE_PENALTY_CYCLES` 可調整。
+- [三級時數是用於比較的估計，不是實測延誤] → 計畫書已註明車程差只用於比較路線；`QUEUE_PENALTY_CYCLES` 可調整。
 - [cctv-service 的 image 很大（PyTorch）] → 依 D10 使用 CPU 版 PyTorch，並只在 cctv-service 安裝。
 - [Kafka handler 與 VD 重算同時更新權重] → 依 D8 都排在主事件迴圈上執行；路線規劃依 D7 在第一個 await 前取快照。
 

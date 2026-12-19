@@ -13,7 +13,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from src.agents import routing
-from src.agents.queue_event import QueueEvent
+from src.agents.queue_event import QueueEvent, TrafficLevel
 
 if TYPE_CHECKING:
     from src.agents.weight_provider import WeightProvider
@@ -22,6 +22,12 @@ logger = logging.getLogger(__name__)
 QUEUE_SNAP_RADIUS_M = 60
 BEARING_TOLERANCE_DEG = 35
 MAX_CLOCK_SKEW_S = 5
+_CYCLE_FRACTION: dict[TrafficLevel | None, float] = {
+    None: 0,
+    "light": 0,
+    "moderate": 0.25,
+    "heavy": 1,
+}
 
 
 def _bearing(source: routing.GraphNode, target: routing.GraphNode) -> float:
@@ -136,9 +142,8 @@ class QueueAwareWeightProvider:
         ids = tuple(sorted(self._cameras[eid]))
         for cid in ids:
             event = self._latest[cid]
-            if event.state != "congested":
-                continue
-            delay = (event.cycle_length_s or self.default_cycle_s) * self.penalty_cycles / 3600
+            cycle_s = event.cycle_length_s or self.default_cycle_s
+            delay = cycle_s * _CYCLE_FRACTION[event.traffic_level] * self.penalty_cycles / 3600
             if delay > penalty:  # sorted IDs: first camera wins ties
                 penalty, winner = delay, cid
         self._edges[eid] = EdgeDelay(self._base[eid], penalty, ids, winner)

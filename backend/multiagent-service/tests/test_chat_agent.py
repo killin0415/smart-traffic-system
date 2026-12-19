@@ -131,7 +131,12 @@ async def test_route_intent_invokes_tool_and_captures_payload(_wired_runtime):
                 "speed_cameras": [],
                 "coordinates": [[25.0, 121.5]],
                 "queue_delay_min": 1.75,
-                "queue_cameras": [{"camera_id": "T000262", "cycles": [{"uncleared": True}]}],
+                "time_breakdown": {
+                    "driving_seconds": 625, "signal_count": 1, "signal_seconds": 20, "queue_seconds": 105,
+                },
+                "queue_cameras": [{
+                    "camera_id": "T000262", "traffic_level": "heavy", "cycles": [{"uncleared": True}],
+                }],
             }
         ],
         "queue_baseline": {"rerouted": True, "queue_cameras": [{"camera_id": "T000262"}]},

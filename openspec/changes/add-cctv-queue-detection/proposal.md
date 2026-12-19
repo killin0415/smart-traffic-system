@@ -9,20 +9,20 @@
   - 以 TDX `basic/v2/Road/Traffic/CCTV/City/Taipei` 列出臺北市 CCTV（座標、道路、方向）供選定攝影機。
   - 錄製腳本沿用臺北市公開播放頁的取流程序，**每次只錄 1–150 秒**，不自動重試或連續重錄。只有播放頁 API 明確回 HTTP 429 才報限流；HLS 開啟後按讀取失敗或影格逾時處理，阻塞時也能停止，已錄部分標明中斷原因。
   - Demo 與驗收重播標註過的片段；單段即時擷取通過預檢後可取代重播。每次換段先暖機 1 秒，排除暖機中起始或不完整的綠燈，無可用週期的片段明確標記、不計入樣本。
-- **連續週期判斷**：校準尖峰與離峰的週期設定 `C`，只串接同設定、同一輪播放且綠燈起點影片時間差符合 `0.75C < Δ ≤ 1.5C` 的判讀。漏輪、循環或換時制時重置連續數與週期紀錄。優先選短週期路口，不足時以相接片段備妥至少 3 個連續未消散週期供 Demo；調高權重的門檻仍是 2 個。
+- **連續週期判斷**：校準尖峰與離峰的週期設定 `C`，只串接同設定、同一輪播放且綠燈起點影片時間差符合 `0.75C < Δ ≤ 1.5C` 的判讀。漏輪、循環或換時制時重置連續數與週期紀錄。優先選短週期路口，不足時以相接片段備妥至少 3 個連續未消散週期供 Demo；連續 2 輪判定 `congested`，與車流分級分開。
 - **新增 Kafka topic `queue.event`**：每次判讀後發一筆事件。來源中斷、停止、切換、即時啟動失敗或正常結束時，只有 worker 可在收尾後送出該來源最後一筆 `offline`，避免遲到判讀把加成加回。
 - **multiagent-service 回堵感知路徑規劃**：
   - 訂閱 `queue.event`，把攝影機對應到路網中進入該路口的路段（approach edge）。第一週先核對道路方向及端點，排除路口內部連接線。
-  - `congested`（連續 ≥ 2 週期未消散）立即加上一個實測週期的通行時間；多支鏡頭共用路段只取最大一份。VD 重算後重新疊加，不會洗掉或累加。
+  - 以最近一輪轉綠時的原車列分級：0–1 輛且已清空不加時，2–7 輛或首次未消化加 ¼ 週期，≥ 8 輛或連續 ≥ 2 輪未消化加 1 週期。高等級優先；首輪尚無實測週期時預設 120 秒。多支鏡頭共用路段只取最大一份。VD 重算後重新疊加，不會洗掉或累加。
   - `queue.event` 不套用請求 TTL，依事件的 `observed_at` 判斷順序與時效。收到有效 `offline` 立即移除該鏡頭的加成；超過 300 秒未更新則由每 30 秒的檢查移除。其餘鏡頭仍生效，沒有其他加成時回到 VD 基礎權重。
   - 路線結果附上每條路線的回堵延遲、沿線攝影機狀態，以及「不考慮回堵時的原路線」在回堵下的車程，用來比較改道前後。比較時與 `estimated_time_min` 使用同一個成本模型（`route_cost_hours()`），並在規劃開始時固定一份加成快照，同一筆回應的數字彼此一致。
-- **`route.response` 新增欄位**（向後相容，**非 BREAKING**）：`routes[].queue_delay_min`、`routes[].queue_cameras`、頂層 `queue_baseline`。
-  - multiagent-service 一律輸出這三個欄位，沒有回堵資訊時為 `0`、`[]`、`null`。比較物件另帶 `queue_baseline.queue_cameras`，即使建議路線繞過攝影機，仍可從原路線查看依據。
+- **`route.response` 新增欄位**（向後相容，**非 BREAKING**）：`routes[].queue_delay_min`、`routes[].queue_cameras`、頂層 `queue_baseline`，並附 `routes[].time_breakdown` 和各鏡頭的 `traffic_level`，不更動 `queue.event`。
+  - multiagent-service 一律輸出前三個欄位，沒有回堵資訊時分別為 `0`、`[]`、`null`。比較物件另帶 `queue_baseline.queue_cameras`，即使建議路線繞過攝影機，仍可從原路線查看依據。
   - 經過回堵路段時，`routes[].estimated_time_min` 會包含回堵延遲；沒有 `queue.event` 時數值與本 change 之前相同。
   - main-service DTO 同步新增欄位與 snake_case 別名，舊訊息缺欄位時用預設值；舊版 consumer 因 `ignoreUnknown` 會忽略新欄位。
   - `chat.response.route_payload` 是完整的路線結果，也會帶到這些欄位；chat agent 送給 DeepSeek 的路線摘要（`_ROUTE_SUMMARY_KEYS` 白名單）不變。
   - 順帶在 `kafka-messaging` spec 補上程式已有、spec 尚未記載的 `routes[].coordinates`、`polyline`、`parking_status`。
-- **前端**：地圖依狀態著色，點選攝影機或回堵路段，顯示去識別化畫面、最多兩個有效週期的排隊／剩餘車數及改道前後車程。地址文字變動、重新選點、查詢或切換路線時清除舊面板。
+- **前端**：摘要分列行駛、途中號誌（維持每個節點 20 秒）與 CCTV 加時；地圖依車流等級著色，點選攝影機或回堵路段，顯示去識別化畫面、最多兩個有效週期的排隊／剩餘車數及改道前後車程。地址文字變動、重新選點、查詢或切換路線時清除舊面板。
 - **資料集與驗收工具**：定義每週期標註格式、開發集／測試集以錄製片段（`session_id`）為單位切分，相接的 Demo 素材同組、決策樹訓練腳本，以及計算剩餘車數 MAE（目標 ≤ 2 輛）與回堵 F1（目標 ≥ 0.80）的評估腳本。
 - **部署**：
   - `infra/docker-compose.yml` 新增 `cctv-service`，只發佈到 `127.0.0.1:8010` 供本機操作，其他服務都不依賴它。
@@ -41,9 +41,9 @@
 
 ### Modified Capabilities
 
-- `kafka-messaging`：topic 清單加入 `queue.event` 及其事件契約、事件和請求的逾時區別；`route.response` 的 `routes[]` 新增 `queue_delay_min`、`queue_cameras`，頂層新增 `queue_baseline`（含原路線的回堵攝影機），並補記既有的 `coordinates`、`polyline`、`parking_status`；`chat.response.route_payload` 的 schema 加入 `queue_baseline`。
+- `kafka-messaging`：topic 清單加入 `queue.event` 及其事件契約、事件和請求的逾時區別；`route.response` 的 `routes[]` 新增 `time_breakdown`、`queue_delay_min`、`queue_cameras`（含 `traffic_level`），頂層新增 `queue_baseline`（含原路線的回堵攝影機），並補記既有的 `coordinates`、`polyline`、`parking_status`；`chat.response.route_payload` 的 schema 加入 `queue_baseline`。
 - `main-service-rest-api`：`RouteResponse` / `RouteItem` DTO 新增回堵欄位，並同時接受 snake_case 與 camelCase 反序列化。
-- `frontend-demo-app`：Vite dev proxy 加入辨識快照 GET 路徑；地圖顯示 CCTV 標記與回堵路段；路線摘要顯示回堵延遲；新增回堵詳情面板與正式環境 nginx `/cctv/` 代理。
+- `frontend-demo-app`：Vite dev proxy 加入辨識快照 GET 路徑；地圖顯示 CCTV 標記與回堵路段；路線摘要顯示三項時間明細；新增回堵詳情面板與正式環境 nginx `/cctv/` 代理。
 - `service-structure`：新增 `cctv-service` 服務結構要求；修正 multiagent-service 預設訂閱清單的描述，與程式及 `kafka-messaging` 一致（`chat.request,route.request,geocode.request`），並註明部署端以環境變數加入 `queue.event`。
 
 ## Impact

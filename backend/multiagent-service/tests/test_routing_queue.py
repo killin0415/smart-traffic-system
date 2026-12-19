@@ -58,6 +58,69 @@ async def test_no_subscription_defaults(setup, provider):
     route = result["routes"][0]
     assert route["estimated_time_min"] == 1.0
     assert route["queue_delay_min"] == 0 and route["queue_cameras"] == []
+    assert route["time_breakdown"] == {
+        "driving_seconds": 40, "signal_count": 1, "signal_seconds": 20, "queue_seconds": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_eight_interior_lights_match_astar_and_eta_even_when_endpoints_have_signals(setup):
+    session, _, _ = setup
+    nodes = {i: (25, ORIGIN[1] + (DEST[1] - ORIGIN[1]) * i / 9, True) for i in range(10)}
+    # Close the one-way loop so endpoint degree equals that of the interior
+    # nodes. Otherwise intersection-first snapping skips the dead ends.
+    links = {i: (i, i + 1, 197.3 / 9) for i in range(9)}
+    graph = network(nodes, {**links, 9: (9, 0, 60)})
+    provider = QueueAwareWeightProvider(MagicMock(), graph, clock=lambda: NOW)
+    for delay, eta in [(0, 5.96), (30, 6.46)]:
+        if delay:
+            apply(provider, state="clear", queued=2, longitude=nodes[4][1])
+        route = (await plan((session, graph, provider)))["routes"][0]
+        assert route["path"] == list(range(10))
+        assert route["time_breakdown"] == {
+            "driving_seconds": 197.3, "signal_count": 8, "signal_seconds": 160, "queue_seconds": delay,
+        }
+        assert routing.astar(graph, 0, 9)[2] * 3600 == pytest.approx(197.3 + 160 + delay)
+        assert route["estimated_time_min"] == eta
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["clear", "queued"])
+async def test_moderate_traffic_charges_same_quarter_cycle_in_eta_and_baseline(setup, state):
+    apply(setup[2], state=state, queued=3, seconds=None)
+    result = await plan(setup, k=1)
+    chosen = result["routes"][0]
+    assert chosen["edges"] == [10, 20] and chosen["estimated_time_min"] == 1.5
+    assert chosen["time_breakdown"] == {
+        "driving_seconds": 40, "signal_count": 1, "signal_seconds": 20, "queue_seconds": 30,
+    }
+    assert chosen["queue_cameras"][0]["traffic_level"] == "moderate"
+    assert chosen["queue_cameras"][0]["penalty_min"] == chosen["queue_delay_min"] == 0.5
+    base = result["queue_baseline"]
+    assert base["queue_cameras"] == chosen["queue_cameras"] and not base["rerouted"]
+    assert base["estimated_time_min_without_queue"] == 1
+    assert base["estimated_time_min"] == chosen["estimated_time_min"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued,level,delay", [(7, "moderate", 30), (8, "heavy", 120)])
+async def test_cleared_traffic_can_reroute_without_charging_the_bypass(setup, queued, level, delay):
+    _, graph, provider = setup
+    graph.update_weight(40, 25 / 3600)  # 80 s detour, slower than the unaffected 60 s path
+    assert routing.astar(graph, 1, 4)[1] == [10, 20]
+    apply(provider, state="clear", queued=queued)
+    assert routing.astar(graph, 1, 4)[1] == [30, 40]
+    result = await plan(setup, k=1)
+    chosen = result["routes"][0]
+    assert chosen["edges"] == [30, 40] and chosen["estimated_time_min"] == 1.33
+    assert chosen["time_breakdown"] == {
+        "driving_seconds": 80, "signal_count": 0, "signal_seconds": 0, "queue_seconds": 0,
+    }
+    assert chosen["queue_cameras"] == [] and chosen["queue_delay_min"] == 0
+    base = result["queue_baseline"]
+    assert base["rerouted"] and base["estimated_time_min"] == 1 + delay / 60
+    assert base["queue_cameras"][0]["traffic_level"] == level
+    assert base["queue_cameras"][0]["penalty_min"] == delay / 60
 
 
 @pytest.mark.asyncio
@@ -65,7 +128,7 @@ async def test_same_edge_delay_once_order_geometry_and_no_graph_mutation(setup):
     _, graph, provider = setup
     for cid in ("B", "A"):
         apply(provider, cid)
-    apply(provider, "D", "clear", longitude=DEST[1])
+    apply(provider, "D", "clear", queued=1, longitude=DEST[1])
     apply(provider, "C", "queued", longitude=DEST[1])
     before = {eid: graph.get_weight(eid) for eid in graph.edges}
     result = await plan(setup)
@@ -74,15 +137,19 @@ async def test_same_edge_delay_once_order_geometry_and_no_graph_mutation(setup):
     assert chosen["edges"] == [30, 40] and chosen["queue_cameras"] == []
     assert chosen["queue_delay_min"] == 0 and chosen["estimated_time_min"] == 1.83
     assert original["edges"] == [10, 20]
-    assert original["estimated_time_min"] == 3.0 and original["queue_delay_min"] == 2
+    assert original["estimated_time_min"] == 3.5 and original["queue_delay_min"] == 2.5
+    assert original["time_breakdown"] == {
+        "driving_seconds": 40, "signal_count": 1, "signal_seconds": 20, "queue_seconds": 150,
+    }
     cameras = original["queue_cameras"]
     assert [c["camera_id"] for c in cameras] == list("ABCD")
-    assert [c["penalty_min"] for c in cameras] == [2, 0, 0, 0]
+    assert [c["penalty_min"] for c in cameras] == [2, 0, 0.5, 0]
+    assert [c["traffic_level"] for c in cameras] == ["heavy", "heavy", "moderate", "light"]
     assert [c["state"] for c in cameras] == ["congested", "congested", "queued", "clear"]
     assert cameras[0]["approach_coordinates"] == list(map(list, [ORIGIN, MIDPOINT, SIGNAL]))
     assert cameras[-1]["approach_coordinates"] == list(map(list, [SIGNAL, DEST]))
     assert cameras[0]["cycles"] == event()["cycles"]
-    assert result["queue_baseline"]["queue_cameras"] == cameras[:2]
+    assert result["queue_baseline"]["queue_cameras"] == cameras[:3]
 
 
 @pytest.mark.asyncio
@@ -128,6 +195,8 @@ async def test_penalties_added_before_rounding(setup):
     route = (await plan(setup))["routes"][0]
     assert [c["penalty_min"] for c in route["queue_cameras"]] == [0.02, 0.02]
     assert route["queue_delay_min"] == 0.05
+    assert route["time_breakdown"]["queue_seconds"] == 2.92
+    assert route["time_breakdown"]["driving_seconds"] == 40
 
 
 @pytest.mark.asyncio
@@ -153,6 +222,7 @@ async def test_inactive_cameras_remain_visible_without_penalty(setup, state):
         camera["observed_at"] == (NOW if state == "offline" else NOW - timedelta(seconds=3)).isoformat()
     )
     assert camera["cycles"] == [] and camera["snapshot_url"] is None
+    assert camera["traffic_level"] is None
     assert result["queue_baseline"] is None
 
 

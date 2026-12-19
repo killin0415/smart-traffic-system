@@ -27,9 +27,9 @@
 #### Scenario: 顯示路線
 - **WHEN** zustand store 內 `currentRoute` 非 null
 - **THEN** 地圖 SHALL 畫出選中路線（優先用 `polyline`，不足 2 點才用 `coordinates`）、起終點、測速照相與停車場建議 marker
-- **AND** SHALL 為目前選中路線的每個 `queueCameras` 元素畫一個 CCTV marker，顏色依 `state` 區分：`clear` 綠色、`queued` 黃色、`congested` 紅色、`offline` 與 `stale` 灰色
-- **AND** `state` 為 `congested` 的攝影機 SHALL 以紅色粗線畫出其 `approachCoordinates` 路段
-- **AND** `currentRoute.queueBaseline` 非 null 時，SHALL 合併 `queueBaseline.queueCameras` 的回堵攝影機及其紅色進入路段，不受 `rerouted` 限制
+- **AND** SHALL 為目前選中路線的每個 `queueCameras` 元素畫一個 CCTV marker，依 `trafficLevel` 區分 `light` 綠色、`moderate` 琥珀色、`heavy` 紅色；舊回應缺級別時依 `state`：`clear` 綠色、`queued` 黃色、`congested` 紅色、`offline` 與 `stale` 灰色
+- **AND** 新版 SHALL 以實際加時的攝影機顏色畫出 `approachCoordinates` 粗線，共用路段不重疊繪製；舊回應仍畫 `congested` 紅線
+- **AND** `currentRoute.queueBaseline` 非 null 時，SHALL 合併 `queueBaseline.queueCameras` 的回堵攝影機及其加時進入路段，不受 `rerouted` 限制
 - **AND** `currentRoute.queueBaseline` 非 null 且 `rerouted` 為 true 時，SHALL 以灰色虛線畫出原路線（`queueBaseline.polyline` 有 2 點以上時用它，否則用 `queueBaseline.coordinates`）
 - **AND** SHALL 自動 fitBounds 縮放到能涵蓋選中路線、顯示中的原路線與回堵鏡頭
 
@@ -40,7 +40,7 @@
 
 #### Scenario: 走不同路徑但未超過改道門檻
 - **WHEN** 原路線慢恰好 1 秒，`rerouted=false`，選中路線不經過原路線的回堵鏡頭
-- **THEN** 仍 SHALL 顯示可點選的原路線回堵鏡頭與紅色進入路段，SHALL NOT 顯示灰色虛線、宣稱已改道或將原路線延遲計入選中路線
+- **THEN** 仍 SHALL 顯示可點選的原路線回堵鏡頭與加時進入路段，SHALL NOT 顯示灰色虛線、宣稱已改道或將原路線延遲計入選中路線
 
 #### Scenario: 清除路線
 - **WHEN** 呼叫 `setCurrentRoute(null)` 清除路線
@@ -55,12 +55,16 @@
 
 #### Scenario: 顯示路線摘要
 - **WHEN** `currentRoute` 已設定
-- **THEN** SHALL 顯示 `distanceKm`（公里、1 位小數）、`estimatedTimeMin`（分鐘、整數四捨五入）、`speedCameras` 數量、`parkingSuggestions` 列表（名稱、空位數、距離）
+- **THEN** SHALL 顯示 `distanceKm`（公里、1 位小數）、`estimatedTimeMin`（分鐘，有明細時顯示至小數點後 2 位）、`speedCameras` 數量、`parkingSuggestions` 列表（名稱、空位數、距離）
 
-#### Scenario: 顯示回堵延遲
-- **WHEN** 目前選中路線的 `queueDelayMin > 0`
-- **THEN** SHALL 在預估時間旁顯示「含路口回堵 +N 分鐘」（N 為 `queueDelayMin` 四捨五入到整數，最少顯示 1）
-- **AND** `queueDelayMin` 為 0 或缺少時 SHALL NOT 顯示這段文字
+#### Scenario: 所選路線的時間明細
+- **WHEN** 選中路線有 `timeBreakdown`
+- **THEN** 摘要 SHALL 分列行駛、途中號誌停等（節點數與每節點秒數）及 CCTV 加時，零值也顯示，30 秒 SHALL NOT 顯示為 1 分鐘
+- **AND** SHALL NOT 重複加計任何時間或把原路線的加時移到建議路線；切換路線時同步切換明細
+
+#### Scenario: 舊訊息相容
+- **WHEN** 選中路線缺少 `timeBreakdown`
+- **THEN** SHALL 保留原有預估總時間，不捏造行駛與號誌明細，僅在 `queueDelayMin > 0` 時另顯示已計入的延遲
 
 #### Scenario: 多條路線切換
 - **WHEN** API 回傳 `routes.length > 1`
@@ -73,8 +77,8 @@
 使用者點選 CCTV marker 或回堵路段時，應用 SHALL 開啟回堵詳情面板，由 store 的 `selectedQueueCameraId` 從地圖目前顯示的攝影機找出詳情。面板與路線摘要均以最近一次路線查詢結果為準，不推定 Kafka 會即時更新瀏覽器。
 
 #### Scenario: 開啟面板
-- **WHEN** 使用者點選某個 CCTV marker 或紅色回堵路段
-- **THEN** 面板 SHALL 顯示攝影機 `name`、狀態文字（`clear`「通行正常」、`queued`「一個週期未消散」、`congested`「連續回堵」、`offline`「影像中斷」、`stale`「資料過期」）
+- **WHEN** 使用者點選某個 CCTV marker 或加時路段
+- **THEN** 面板 SHALL 顯示攝影機 `name`、有 `trafficLevel` 時顯示車流等級及該鏡頭的實際加時（同路段無貢獻時不重計），並區分消散狀態（`clear`「已消散」，舊訊息維持「通行正常」、`queued`「一個週期未消散」、`congested`「連續回堵」、`offline`「影像中斷」、`stale`「資料過期」）
 - **AND** 只在 `snapshotUrl` 有值時 SHALL 以 `<img>` 載入，附上 URL 編碼後的 `?observedAt=<observedAt>` 以指定該輪判讀定格；無值或載入失敗 SHALL 顯示替代文字，SHALL NOT 去掉參數改抓最新畫面
 - **AND** SHALL 依 `cycles` 實際筆數（0–2）列出綠燈開始時間、`queuedAtGreenStart`、`remainingAtGreenEnd`、是否消散；空陣列時不顯示舊資料
 
@@ -84,13 +88,13 @@
 
 #### Scenario: 顯示改道前後車程
 - **WHEN** 面板開啟、`currentRoute.queueBaseline` 非 null
-- **THEN** `rerouted` 為 true 時 SHALL 顯示「原路線（含回堵）X 分鐘 → 建議路線 Y 分鐘」，X 為 `queueBaseline.estimatedTimeMin`、Y 為 `routes[0].estimatedTimeMin`，皆四捨五入到整數
-- **AND** `rerouted` 為 false 時 SHALL 顯示「未達改道門檻（原路線含回堵 X 分鐘）」
+- **THEN** `rerouted` 為 true 時 SHALL 顯示原路線含 CCTV 的車程 X 與建議路線車程 Y，X 為 `queueBaseline.estimatedTimeMin`、Y 為 `routes[0].estimatedTimeMin`，有明細時皆顯示至 0.01 分鐘，舊訊息沿用整分鐘
+- **AND** `rerouted` 為 false 時 SHALL 顯示未達改道門檻及原路線含 CCTV 的車程
 - **AND** SHALL 附註「車程差僅供比較路線，不代表實際可節省的時間」
 
 #### Scenario: 影像中斷或過期
 - **WHEN** 面板中的攝影機 `state` 為 `offline` 或 `stale`
-- **THEN** SHALL 顯示「影像中斷，目前僅以 VD 車速估算車程」或「資料過期，目前僅以 VD 車速估算車程」；若同路段另有生效中的鏡頭，改為說明僅排除此攝影機，不宣稱整段沒有加成
+- **THEN** SHALL 顯示影像中斷或資料過期，且不計該鏡頭加時，仍計行駛與號誌停等；若同路段另有生效中的鏡頭，改為說明僅排除此攝影機，不宣稱整段沒有加成
 
 #### Scenario: 關閉面板
 - **WHEN** 使用者點關閉按鈕，或執行下列六個 store 動作：`setCurrentRoute`（含 `null`、一般回應與聊天 `anchorMarkers` 分支）、`setSelectedRouteIndex`、`setOriginMarker`、`setDestMarker`、`setOriginText`（文字改變）、`setDestText`（文字改變）

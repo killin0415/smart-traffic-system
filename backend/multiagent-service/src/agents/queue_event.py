@@ -14,6 +14,7 @@ from pydantic import (
 )
 
 QueueState = Literal["clear", "queued", "congested", "offline", "stale"]
+TrafficLevel = Literal["light", "moderate", "heavy"]
 OfflineReason = Literal[
     "camera_not_responding",
     "rate_limited",
@@ -138,3 +139,19 @@ class QueueEvent(BaseModel):
     @property
     def instant(self) -> datetime:
         return datetime.fromisoformat(self.observed_at)
+
+    @property
+    def traffic_level(self) -> TrafficLevel | None:
+        """Route cost tier, independent of whether the classifier saw clearance."""
+        if not self.cycles:  # offline or expired, not an observation of an empty road
+            return None
+        latest = self.cycles[-1]
+        if latest.queued_at_green_start >= 8 or self.consecutive_uncleared >= 2:
+            return "heavy"
+        if (
+            latest.queued_at_green_start <= 1
+            and latest.remaining_at_green_end == 0
+            and not latest.uncleared
+        ):
+            return "light"
+        return "moderate"

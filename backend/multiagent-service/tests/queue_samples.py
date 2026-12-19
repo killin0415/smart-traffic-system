@@ -28,8 +28,10 @@ def network(nodes, links):
     return graph
 
 
-def event(camera="A", state="congested", seconds=120, at=NOW, **changes):
+def event(camera="A", state="congested", seconds=120, at=NOW, *, queued=3, remaining=None, **changes):
     n = {"congested": 2, "queued": 1, "clear": 0, "offline": 0}[state]
+    if remaining is None:
+        remaining = min(queued, 2) if n else 0
     cycles = []
     if state != "offline":
         for i in reversed(range(max(1, n))):
@@ -38,9 +40,9 @@ def event(camera="A", state="congested", seconds=120, at=NOW, **changes):
                 {
                     "green_start": (end - timedelta(seconds=30)).isoformat(),
                     "green_end": end.isoformat(),
-                    "queued_at_green_start": 3,
-                    "crossed_during_green": 1 if n else 3,
-                    "remaining_at_green_end": 2 if n else 0,
+                    "queued_at_green_start": queued,
+                    "crossed_during_green": queued - remaining,
+                    "remaining_at_green_end": remaining,
                     "uncleared": bool(n),
                 }
             )
