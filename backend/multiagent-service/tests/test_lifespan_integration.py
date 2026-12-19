@@ -18,9 +18,9 @@ The test asserts:
   * `kafka_runtime.get_graph()` returns a populated RoadGraph (nodes >= 1,
     edges >= 1).
   * `kafka_runtime.get_weight_provider()` returns a non-None
-    TaipeiWeightProvider with `apply_to_graph` callable.
+    QueueAwareWeightProvider wrapping the real TaipeiWeightProvider.
   * Edge weights have been set (non-zero) by `weight_provider.apply_to_graph`.
-  * Background tasks (kafka, vd, parking) were created.
+  * Background tasks (kafka, vd, parking, queue expiry) were created.
   * Shutdown cancels the background tasks and prints the shutdown banner.
 
 Mark: `pytest -m integration`. Requires Docker + image already pulled.
@@ -295,7 +295,9 @@ async def test_lifespan_starts_and_wires_runtime(timescale_container, monkeypatc
         graph = kafka_runtime.get_graph()
         wp = kafka_runtime.get_weight_provider()
         assert graph is not None, "kafka_runtime.get_graph() should be populated"
-        assert wp is not None, "kafka_runtime.get_weight_provider() should be populated"
+        assert isinstance(wp, main_module.QueueAwareWeightProvider)
+        assert isinstance(wp.inner, main_module.TaipeiWeightProvider)
+        assert wp.graph is graph
         assert kafka_runtime.get_session_factory() is not None
         assert kafka_runtime.get_loop() is not None
 
@@ -314,10 +316,10 @@ async def test_lifespan_starts_and_wires_runtime(timescale_container, monkeypatc
         # Background tasks created by lifespan.
         new_tasks = asyncio.all_tasks() - tasks_before
         task_names = {t.get_name() for t in new_tasks if not t.done()}
-        # At least 3 new tasks should exist: kafka, vd refresher, parking refresher.
-        assert len(new_tasks) >= 3, (
-            f"expected >= 3 new background tasks, got {len(new_tasks)}: {task_names}"
-        )
+        assert {"kafka", "vd-refresh", "parking-refresh", "queue-expiry"} <= task_names
+        expiry = next(t for t in new_tasks if t.get_name() == "queue-expiry")
+        assert expiry.get_coro().__name__ == "run_periodic_queue_expiry"
+        assert not expiry.done()
 
     # --- Shutdown side: lifespan ran the cleanup branch ---
     out = capsys.readouterr().out
@@ -325,6 +327,7 @@ async def test_lifespan_starts_and_wires_runtime(timescale_container, monkeypatc
     assert "[Multiagent Service] Shutdown complete." in out
 
     # All background tasks created by lifespan should now be done (cancelled).
+    assert expiry.cancelled()
     leftover = asyncio.all_tasks() - tasks_before
     leftover_alive = [t for t in leftover if not t.done()]
     assert not leftover_alive, f"background tasks still alive after shutdown: {leftover_alive}"

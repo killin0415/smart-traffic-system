@@ -19,6 +19,7 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.agents.queue_event import QueueCycle, QueueState
 from src.agents.routing import plan_optimal_route
 from src.kafka import runtime as kafka_runtime
 
@@ -40,6 +41,30 @@ class PlanRouteInput(BaseModel):
     top_k: int = Field(default=3, ge=1, le=10, description="Number of route alternatives to return")
 
 
+class QueueCamera(BaseModel):
+    camera_id: str
+    name: str
+    latitude: float
+    longitude: float
+    state: QueueState
+    consecutive_uncleared: int
+    penalty_min: float
+    cycles: list[QueueCycle]
+    snapshot_url: str | None
+    observed_at: str
+    approach_coordinates: list[list[float]]
+
+
+class QueueBaseline(BaseModel):
+    edges: list[int]
+    coordinates: list[list[float]]
+    polyline: list[list[float]]
+    estimated_time_min: float
+    estimated_time_min_without_queue: float
+    rerouted: bool
+    queue_cameras: list[QueueCamera] = Field(default_factory=list)
+
+
 class RouteItem(BaseModel):
     """One route alternative in `RouteResponse.routes`."""
 
@@ -57,6 +82,8 @@ class RouteItem(BaseModel):
     road_names: list[str] = Field(default_factory=list, description="Deduplicated road names")
     estimated_time_min: float = Field(description="Estimated travel time in minutes (live-weighted)")
     distance_km: float = Field(description="Total route distance in km")
+    queue_delay_min: float = Field(default=0.0, description="Already included in estimated_time_min")
+    queue_cameras: list[QueueCamera] = Field(default_factory=list)
     speed_cameras: list[dict[str, Any]] = Field(
         default_factory=list,
         description="Speed camera dicts attached to edges along the route",
@@ -77,6 +104,7 @@ class RouteResponse(BaseModel):
     """Output of the `plan_route` MCP tool."""
 
     routes: list[RouteItem] = Field(default_factory=list)
+    queue_baseline: QueueBaseline | None = None
     error: str | None = Field(default=None, description="Populated when no routes could be returned")
 
 

@@ -12,7 +12,7 @@
 
 - [x] 2.1 `src/config.py`：載入並驗證 `config/cameras.json`（檢查 `camera_id` 唯一且符合事件路徑格式、`name` 非空白，必填欄位含 `cycle_length_s` > 0、`approach_bearing_deg` 在 `[0, 360)`、`lane_polygon` ≥ 3 點、`stop_line` 兩點、`upstream_side_point` 不在線上），錯誤訊息含 `camera_id`（缺少時以設定列序號代替）與欄位名；測試 `tests/test_config.py` 涵蓋「設定有效」「設定無效」
 - [x] 2.2 `scripts/list_tdx_cctv.py`：取得 TDX token、呼叫 `basic/v2/Road/Traffic/CCTV/City/Taipei`、輸出 CSV 並由 `VideoStreamURL` 解析 `ccd_id`；缺憑證時不發網路請求；測試 `tests/test_list_tdx_cctv.py`（`ccd_id` 解析、缺憑證）
-- [ ] 2.3 `src/taipei_player.py`：實作播放頁取流程序（`by-ccd` → `initVideoWithIP` → 每 2 秒輪詢 `checkVideoStatus` 最多 30 次），回傳 HLS 絕對 URL；相對 `path` 以播放頁 URL 解析；以不同例外回報 `camera_not_responding`、`rate_limited`、`poll_timeout`、`stream_open_failed`，每次請求都設定逾時，失敗不重試；輪詢間隔可注入以便測試；實作時以實際回應確認 `path` 格式（design 待解問題）
+- [x] 2.3 `src/taipei_player.py`：實作播放頁取流程序（`by-ccd` → `initVideoWithIP` → 每 2 秒輪詢 `checkVideoStatus` 最多 30 次），回傳 HLS 絕對 URL；相對 `path` 以播放頁 URL 解析；以不同例外回報 `camera_not_responding`、`rate_limited`、`poll_timeout`、`stream_open_failed`，每次請求都設定逾時，失敗不重試；輪詢間隔可注入以便測試；實作時以實際回應確認 `path` 格式（design 待解問題）
 - [x] 2.4 測試 `tests/test_taipei_player.py`（mock HTTP）：取得串流且次數正確、相對 `path` 解析、`state` 非 `Responding`、三個 API 分別回 429、輪詢超時、其他非 2xx、無效回應及連線逾時；錯誤後不重試
 - [x] 2.5 `scripts/record_cctv_clip.py`：只接受 1–150 整數秒且先驗證再取流；錄一段到 `<CCTV_CLIPS_DIR>/<camera_id>/<session_id>.mp4`，寫同名 sidecar JSON（含帶時區的首幀時間、實際長度、`truncated` 等）。HTTP 取流失敗或無首幀不留檔；中途讀取失敗或影格逾時保留影片並標 `truncated: true` 與 `reason`
   - `tests/test_record_clip.py`：正常錄製、無效長度、攝影機未回應、取流 API 限流、取流或首幀失敗、部分錄製中斷、完成不連錄。驗證中途失敗不推測為 429、錯誤 exit code 與 sidecar 內容。
@@ -26,7 +26,7 @@
 
 - [ ] 3.1 執行 `uv run python scripts/list_tdx_cctv.py --out <path>`，對照 VD 車速挑選候選路口；檢查停止線、停等區、號誌能見度。分別量測尖峰與離峰的相鄰綠燈起點間隔 `P`，優先挑約 ≤ 90 秒的路口
 - [ ] 3.2 為選定鏡頭填寫 `config/cameras.json`（車道、停止線、上游點、號誌 ROI、路口座標、行進方位角、`cycle_length_s`）。確認各時段 `0.75C < P ≤ 1.5C`；不符時改用校準後的 `C`、在片段 sidecar 覆寫或換路口。記錄實測值與適用時段，即時擷取限符合攝影機設定的時段
-- [ ] 3.3 在 `backend/multiagent-service/` 先建立 `src/agents/queue_overlay.py` 的進入路段對應函式（D6），以 `scripts/check_cctv_approach.py` 讀取攝影機設定及 `RoadGraph.from_db()`；用 `uv run python scripts/check_cctv_approach.py` 印出 node、edge ID、路名、方位角、端點座標。對照地圖，若為路口內短連接線則調整座標／方向或換點，再核對一次
+- [x] 3.3 在 `backend/multiagent-service/` 先建立 `src/agents/queue_overlay.py` 的進入路段對應函式（D6），以 `scripts/check_cctv_approach.py` 讀取攝影機設定及 `RoadGraph.from_db()`；用 `uv run python scripts/check_cctv_approach.py` 印出 node、edge ID、路名、方位角、端點座標。對照地圖，若為路口內短連接線則調整座標／方向或換點，再核對一次
 - [ ] 3.4 回到 `backend/cctv-service/`，尖峰與離峰分日以 `uv run python scripts/record_cctv_clip.py` 帶參數分段錄製，取得至少 60 個可用週期，涵蓋 `smooth`、`normal_wait`、`congested`。估量見 design 風險段落；Demo 準備至少 3 個連續未消散週期，不足時選取相接片段，確認未跨時制、無重疊且未漏輪
 - [ ] 3.5 逐週期填寫 `dataset/labels.csv`；略過首幀後未滿 1 秒開始或跨段的綠燈。整段沒有可用週期時只在 sidecar 標記 `no_valid_cycle: true`，不建立假樣本、不進切分
 - [ ] 3.6 依 `session_id` 建立 `dataset/splits.json`：兩組非空且不重複，相接的 Demo 有效片段同組；測試集至少 20 個週期、其中至少 5 個 `uncleared = 1`（盡量 8 個以上），開發集保留兩類
@@ -63,31 +63,31 @@
 
 ## 7. multiagent-service 回堵感知路徑規劃（第 3 週）
 
-- [ ] 7.1 擴充 3.3 的 `src/agents/queue_overlay.py`：`QueueAwareWeightProvider(inner, graph)`
+- [x] 7.1 擴充 3.3 的 `src/agents/queue_overlay.py`：`QueueAwareWeightProvider(inner, graph)`
   - `rebuild`、`get_speed` 轉呼叫內部 provider；`apply_to_graph` 先套基礎權重、更新 `_base`、再疊加加成。
   - 沿用 3.3 的對應函式：60 m、`has_signal` 優先、方位角 ±35°（處理跨 0°），結果快取；第一次對應時記錄基礎權重。
   - `handle_event()` 在主迴圈依 `observed_at` 略過較舊、重複或已過期的事件，包含離線後的遲到判讀。立即寫回受影響 edge，同一 edge 只取最大加成，同值依 `camera_id` 字典序決定。
   - `expire_stale()` 只讓有來源的狀態過期，保留最新時間，清空週期、連續數與網址並重算其餘鏡頭的貢獻。`snapshot()` 按 D7 複製所有對應 edge、勝者與含巢狀週期的攝影機狀態，不能只保留有加成者。
   - 讀取 `QUEUE_STALE_S`、`QUEUE_PENALTY_CYCLES`、`QUEUE_DEFAULT_CYCLE_S`。
-- [ ] 7.2 `run_periodic_queue_expiry(provider, interval_s=30)`（放在 `queue_overlay.py`）：每次呼叫 `expire_stale()`，例外只記 log 不中斷迴圈
-- [ ] 7.3 測試 `tests/test_queue_overlay.py`：
+- [x] 7.2 `run_periodic_queue_expiry(provider, interval_s=30)`（放在 `queue_overlay.py`）：每次呼叫 `expire_stale()`，例外只記 log 不中斷迴圈
+- [x] 7.3 測試 `tests/test_queue_overlay.py`：
   - 對應：對應成功、方位角跨 0°、方位角不符、對應不到；以合成路網測 3.3 工具列出的候選與正式對應相同。
   - 加成：事件到達立即寫入、第一筆就是 `congested`、防禦性處理 `cycle_length_s=null`、`queued` 不加成、消散復原；相同 edge 最大值、同值決勝及勝者離線／消散／逾時後改套次大值。
   - VD 重算與時序：新基礎權重加成、重複事件不累加或續期、過期與剛好 300 秒、較舊事件被略過、延遲的 `offline` 立即退場、離線後不變 `stale` 且舊事件不能復活加成。
   - `snapshot()` 包含零加成鏡頭，後續事件或 `cycles` 變動不污染快照；`run_periodic_queue_expiry()` 執行一輪呼叫 `expire_stale()`，單次例外不終止迴圈。
-- [ ] 7.4 `src/kafka/consumer.py`：註冊 `handle_queue_event`、`_POOL_SIZES["queue.event"] = 1`、維持 `DEFAULT_SUBSCRIBE_TOPICS`；驗證 key、13 欄及巢狀週期，錯誤記 WARNING 並略過；通過後以 `_run_async()` 排回主迴圈。
+- [x] 7.4 `src/kafka/consumer.py`：註冊 `handle_queue_event`、`_POOL_SIZES["queue.event"] = 1`、維持 `DEFAULT_SUBSCRIBE_TOPICS`；驗證 key、13 欄及巢狀週期，錯誤記 WARNING 並略過；通過後以 `_run_async()` 排回主迴圈。
   - `_record_deadline()` 只處理 `*.request`；擴充 `tests/test_consumer_reliability.py` 透過實際 dispatcher 與 `_invoke()` 驗證延遲 45 秒的 `offline` 仍處理且 `deadline=None`，同齡三種請求仍丟棄，不能只直接測 handler。
   - `tests/test_consumer.py`：已註冊、pool 大小、逐欄缺漏、key 不符、型別／範圍、空白 `name`、錯誤 `snapshot_url`、`cycles` 子欄位與狀態不符、非法 `reason`、時間格式／時區；保留 `traffic.metrics` 未註冊測試。另補齊 `handle_route_request()` 的無效參數、runtime 未就緒與規劃失敗回應 `queue_baseline: null`，逐一驗證。
-- [ ] 7.5 `main.py`：建立 `QueueAwareWeightProvider(TaipeiWeightProvider(), graph)` 共用於啟動、VD 重算、Kafka runtime 與 `run_periodic_queue_expiry()`，shutdown 取消並等待背景工作。
+- [x] 7.5 `main.py`：建立 `QueueAwareWeightProvider(TaipeiWeightProvider(), graph)` 共用於啟動、VD 重算、Kafka runtime 與 `run_periodic_queue_expiry()`，shutdown 取消並等待背景工作。
   - 擴充 `tests/test_main.py`，以假依賴實際進出 lifespan，核對初始重建、套用、註冊、兩個刷新工作引用同一 provider 及取消完成；在 `tests/test_lifespan_integration.py` 確認實際 overlay、過期工作與關閉後無殘留，不只斷言工作數量。
-- [ ] 7.6 `src/mcp_servers/routing_tool.py`：`RouteItem` 新增 `queue_delay_min`（預設 0.0）與 `queue_cameras`（預設空陣列，使用 `default_factory`）；`RouteResponse` 新增可空 `queue_baseline`（預設 `None`，有值時含原路線的 `queue_cameras`）
-- [ ] 7.7 `src/agents/routing.py` 的 `plan_optimal_route()`：
+- [x] 7.6 `src/mcp_servers/routing_tool.py`：`RouteItem` 新增 `queue_delay_min`（預設 0.0）與 `queue_cameras`（預設空陣列，使用 `default_factory`）；`RouteResponse` 新增可空 `queue_baseline`（預設 `None`，有值時含原路線的 `queue_cameras`）
+- [x] 7.7 `src/agents/routing.py` 的 `plan_optimal_route()`：
   - 在 `find_top_k_routes()` 前取 `snapshot()`（provider 沒有此方法時視為空快照）。
   - 在第一個 await 前，以 `astar(..., weight_overrides={加成 edge: 快照基礎權重}, search_box=最終使用的 bbox)` 算原路線，並以 `route_cost_hours()` 算兩種車程與 `rerouted`（未四捨五入差值 > 1 秒）。
   - 依快照填入每條路線的 `queue_delay_min` 與 `queue_cameras`，按 edge 加總再取小數 2 位，只有勝者記 `penalty_min`；以實際經過的 edge 幾何或端點填 `approach_coordinates`。把原路線 edge 一併送進 `load_edge_geometries()` 以產生 `queue_baseline.polyline` 及 `queue_baseline.queue_cameras`。
   - 路線規劃不修改 graph；`_ROUTE_SUMMARY_KEYS` 不變。擴充 `tests/test_routing_tool.py` 與 `tests/test_chat_agent.py`，確認路線與 `route_payload` 保留完整回堵資訊，LLM 摘要不含鏡頭、座標或比較物件。
-- [ ] 7.8 `tests/test_routing_queue.py`（小型合成路網）：正常與回堵路段、共用 edge 只計一次、完全繞開時仍能從原路線找到回堵鏡頭、原路線仍最快、恰差 1 秒、未影響原路線、規劃途中 DB await 期間送入新事件或重算 VD 仍一致、單次規劃不改 graph、未訂閱時欄位為預設值
-- [ ] 7.9 在 `backend/multiagent-service/` 執行 `uv run --all-extras pytest tests/ -m "not integration"` 與 `uv run --all-extras pytest tests/ -m integration`（需 Docker），確認既有與新增測試通過
+- [x] 7.8 `tests/test_routing_queue.py`（小型合成路網）：正常與回堵路段、共用 edge 只計一次、完全繞開時仍能從原路線找到回堵鏡頭、原路線仍最快、恰差 1 秒、未影響原路線、規劃途中 DB await 期間送入新事件或重算 VD 仍一致、單次規劃不改 graph、未訂閱時欄位為預設值
+- [x] 7.9 在 `backend/multiagent-service/` 執行 `uv run --all-extras pytest tests/ -m "not integration"` 與 `uv run --all-extras pytest tests/ -m integration`（需 Docker），確認既有與新增測試通過
 
 ## 8. main-service DTO（第 3 週）
 

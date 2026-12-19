@@ -21,6 +21,7 @@ if _env_path is not None and _env_path.exists():
 
 from src.agents.chat_agent import build_chat_agent_from_env
 from src.agents.parking import run_periodic_parking_refresh
+from src.agents.queue_overlay import QueueAwareWeightProvider, run_periodic_queue_expiry
 from src.agents.routing import RoadGraph
 from src.agents.vd_traffic import run_periodic_vd_refresh
 from src.agents.weight_provider import TaipeiWeightProvider
@@ -64,7 +65,7 @@ async def lifespan(app: FastAPI):
         graph = await RoadGraph.from_db(session)
 
     # Build initial dynamic weights from latest VD readings.
-    weight_provider = TaipeiWeightProvider()
+    weight_provider = QueueAwareWeightProvider(TaipeiWeightProvider(), graph)
     await weight_provider.rebuild(async_session)
     weight_provider.apply_to_graph(graph)
 
@@ -80,28 +81,25 @@ async def lifespan(app: FastAPI):
     )
     kafka_runtime.set_weight_provider(weight_provider)
 
-    # Start Kafka consumer as a background task
-    kafka_task = asyncio.create_task(start_kafka_consumer())
-
-    # Periodic refreshers
-    vd_task = asyncio.create_task(
-        run_periodic_vd_refresh(graph, weight_provider, async_session)
+    tasks = (
+        asyncio.create_task(start_kafka_consumer(), name="kafka"),
+        asyncio.create_task(
+            run_periodic_vd_refresh(graph, weight_provider, async_session), name="vd-refresh"
+        ),
+        asyncio.create_task(run_periodic_parking_refresh(async_session), name="parking-refresh"),
+        asyncio.create_task(run_periodic_queue_expiry(weight_provider), name="queue-expiry"),
     )
-    parking_task = asyncio.create_task(run_periodic_parking_refresh(async_session))
-
     print("[Multiagent Service] All components started successfully!")
-
-    yield  # App is running
-
-    # --- Shutdown ---
-    print("[Multiagent Service] Shutting down...")
-    for task in (kafka_task, vd_task, parking_task):
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-    print("[Multiagent Service] Shutdown complete.")
+    try:
+        yield
+    finally:
+        print("[Multiagent Service] Shutting down...")
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        kafka_runtime.set_weight_provider(None)
+        kafka_runtime.set_runtime(graph=None, loop=None, session_factory=None)
+        print("[Multiagent Service] Shutdown complete.")
 
 
 app = FastAPI(

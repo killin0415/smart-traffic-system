@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 import json
 import threading
 import time
@@ -21,6 +22,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import src.kafka.consumer as consumer_mod
+from src.agents.queue_event import QueueEvent
+from src.agents.queue_overlay import QueueAwareWeightProvider
+from tests.queue_samples import event, network
 
 
 class _Msg:
@@ -105,6 +109,42 @@ def test_stale_request_is_dropped_fresh_one_handled(monkeypatch):
                     {"chat.request": lambda k, d: seen.append(k)}):
         _drive([stale, _good(b"new")])
     assert seen == ["new"]
+
+
+@pytest.mark.asyncio
+async def test_delayed_offline_is_not_a_request_and_executes_on_event_loop(monkeypatch):
+    requests = ["chat.request", "route.request", "geocode.request"]
+    monkeypatch.setenv("KAFKA_SUBSCRIBE_TOPICS", ",".join([*requests, "queue.event"]))
+    loop = asyncio.get_running_loop()
+    now = datetime.now(UTC)
+    graph = network({1: (25, 121.499), 2: (25, 121.5)}, {10: (1, 2, 36)})
+    provider = QueueAwareWeightProvider(MagicMock(), graph)
+    provider.handle_event(QueueEvent.model_validate(event(at=now - timedelta(seconds=90))))
+    assert graph.get_weight(10) > 0.01
+    records = [_Msg(topic, b"x", b"{}", _now_ms() - 45000) for topic in requests]
+    body = event(state="offline", at=now - timedelta(seconds=45))
+    records.append(_Msg("queue.event", b"A", json.dumps(body).encode(), _now_ms() - 45000))
+    on_loop = []
+    original = provider.handle_event
+
+    def track(event):
+        on_loop.append(asyncio.get_running_loop())
+        original(event)
+
+    monkeypatch.setattr(provider, "handle_event", track)
+    monkeypatch.setattr(consumer_mod.kafka_runtime, "get_loop", lambda: loop)
+    monkeypatch.setattr(consumer_mod.kafka_runtime, "get_weight_provider", lambda: provider)
+    with (
+        patch.dict(consumer_mod.TOPIC_HANDLERS, {topic: MagicMock() for topic in requests}),
+        patch.object(consumer_mod, "_invoke", wraps=consumer_mod._invoke) as invoke,
+        patch.object(consumer_mod, "publish_message") as publish,
+    ):
+        await asyncio.to_thread(_drive, records)
+    invoke.assert_called_once_with(consumer_mod.handle_queue_event, "queue.event", "A", body, None)
+    assert on_loop == [loop]
+    assert graph.get_weight(10) == 0.01
+    assert provider.snapshot().cameras["A"].state == "offline"
+    publish.assert_not_called()
 
 
 def test_slow_chat_does_not_block_geocode(monkeypatch):

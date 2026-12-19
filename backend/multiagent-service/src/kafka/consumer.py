@@ -39,8 +39,10 @@ from contextlib import contextmanager
 from typing import Any, Callable
 
 from confluent_kafka import Consumer, KafkaError
+from pydantic import ValidationError
 
 from src.agents.geocoding import geocode_location
+from src.agents.queue_event import QueueEvent
 from src.agents.routing import plan_optimal_route
 from src.kafka import runtime as kafka_runtime
 from src.kafka.producer import publish_message
@@ -77,7 +79,7 @@ GEOCODE_TIMEOUT_SECONDS = _env_float("GEOCODE_TIMEOUT_SECONDS", 20.0)
 ROUTE_MAX_TOP_K = 10  # same bound as PlanRouteInput.top_k and the REST API
 
 # Worker threads per topic; unknown topics share the default.
-_POOL_SIZES = {"chat.request": 4, "route.request": 4, "geocode.request": 2}
+_POOL_SIZES = {"chat.request": 4, "route.request": 4, "geocode.request": 2, "queue.event": 1}
 _DEFAULT_POOL_SIZE = 2
 _QUEUE_FACTOR = 2  # submitted-but-not-started work allowed per worker
 
@@ -304,6 +306,7 @@ def handle_route_request(key: str, data: dict):
                 "correlation_id": correlation_id,
                 "error": f"invalid payload: {e}",
                 "routes": [],
+                "queue_baseline": None,
             },
         )
         return
@@ -334,6 +337,7 @@ def handle_route_request(key: str, data: dict):
                 "correlation_id": correlation_id,
                 "error": "service not ready: graph/runtime uninitialised",
                 "routes": [],
+                "queue_baseline": None,
             },
         )
         return
@@ -365,6 +369,7 @@ def handle_route_request(key: str, data: dict):
                 "correlation_id": correlation_id,
                 "error": f"routing failed: {reason}",
                 "routes": [],
+                "queue_baseline": None,
             },
         )
         return
@@ -372,7 +377,7 @@ def handle_route_request(key: str, data: dict):
     publish_message(
         topic="route.response",
         key=correlation_id,
-        value={"correlation_id": correlation_id, **result},
+        value={"correlation_id": correlation_id, "queue_baseline": None, **result},
     )
 
 
@@ -440,12 +445,38 @@ def handle_geocode_request(key: str, data: dict):
     )
 
 
+def handle_queue_event(key: str, data: dict) -> None:
+    """Validate off-loop; evaluate freshness only when the event is applied."""
+    try:
+        event = QueueEvent.model_validate(data)
+    except ValidationError as exc:
+        fields = "; ".join(
+            f"{'.'.join(map(str, err['loc']))}: {err['msg']}"
+            for err in exc.errors(include_input=False, include_url=False)
+        )
+        logger.warning("Invalid queue.event key=%r: %s", key, fields)
+        return
+    if key != event.camera_id:
+        logger.warning("queue.event key=%r does not match camera_id", key)
+        return
+
+    async def apply():
+        provider = kafka_runtime.get_weight_provider()
+        if provider is None:
+            logger.warning("queue.event key=%r before weight provider ready", key)
+            return
+        provider.handle_event(event)
+
+    _run_async(apply())
+
+
 # Registry of topic → handler. New microservices plug in by adding an entry here
 # (and including the topic in KAFKA_SUBSCRIBE_TOPICS).
 TOPIC_HANDLERS = {
     "chat.request": handle_chat_request,
     "route.request": handle_route_request,
     "geocode.request": handle_geocode_request,
+    "queue.event": handle_queue_event,
 }
 
 
@@ -455,6 +486,8 @@ TOPIC_HANDLERS = {
 def _record_deadline(msg) -> float | None:
     """Monotonic deadline derived from the record timestamp, or None when the
     record carries no usable timestamp (then only per-step timeouts apply)."""
+    if not msg.topic().endswith(".request"):
+        return None
     try:
         ts_type, ts_ms = msg.timestamp()
     except Exception:

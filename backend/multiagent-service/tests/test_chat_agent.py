@@ -129,8 +129,12 @@ async def test_route_intent_invokes_tool_and_captures_payload(_wired_runtime):
                 "estimated_time_min": 12.5,
                 "distance_km": 4.2,
                 "speed_cameras": [],
+                "coordinates": [[25.0, 121.5]],
+                "queue_delay_min": 1.75,
+                "queue_cameras": [{"camera_id": "T000262", "cycles": [{"uncleared": True}]}],
             }
         ],
+        "queue_baseline": {"rerouted": True, "queue_cameras": [{"camera_id": "T000262"}]},
         "error": None,
     }
 
@@ -159,6 +163,11 @@ async def test_route_intent_invokes_tool_and_captures_payload(_wired_runtime):
                 ],
             )
         # Second turn: model responds with final summary.
+        tool = next(m for m in kwargs["messages"] if m["role"] == "tool")
+        assert json.loads(tool["content"]) == {"error": None, "routes": [{
+            "road_names": ["市民大道", "忠孝東路"], "estimated_time_min": 12.5,
+            "distance_km": 4.2, "speed_camera_count": 0, "parking_suggestion_count": 0,
+        }]}
         return _make_response(content="已為您規劃 1 條路線，預估 12.5 分鐘。")
 
     with patch(

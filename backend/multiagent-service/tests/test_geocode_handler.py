@@ -6,7 +6,7 @@ so we patch `_run_async` to (a) immediately close the coroutine it receives
 desired result for each path.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from src.kafka.consumer import handle_geocode_request, TOPIC_HANDLERS
 
@@ -119,8 +119,7 @@ class TestHandleGeocodeRequest:
         # geocode_location returns a real coroutine since the handler does
         # `_run_async(geocode_location(...))` — patching it lets us inspect
         # the call args directly, then close the dummy coroutine cleanly.
-        mock_geocode_location.return_value = MagicMock(name="dummy_coroutine")
-        mock_run_async.side_effect = lambda _coro, *_a, **_kw: []
+        mock_run_async.side_effect = _run_async_returning([])
 
         handle_geocode_request("corr-5", {"correlation_id": "corr-5", "query": "台北車站"})
 
@@ -135,8 +134,7 @@ class TestHandleGeocodeRequest:
     def test_explicit_limit_and_city_hint_forwarded(
         self, mock_publish, mock_run_async, mock_geocode_location,
     ):
-        mock_geocode_location.return_value = MagicMock(name="dummy_coroutine")
-        mock_run_async.side_effect = lambda _coro, *_a, **_kw: []
+        mock_run_async.side_effect = _run_async_returning([])
 
         handle_geocode_request(
             "corr-6",
@@ -156,8 +154,7 @@ class TestHandleGeocodeRequest:
     def test_blank_city_hint_passes_none(
         self, mock_publish, mock_run_async, mock_geocode_location,
     ):
-        mock_geocode_location.return_value = MagicMock(name="dummy_coroutine")
-        mock_run_async.side_effect = lambda _coro, *_a, **_kw: []
+        mock_run_async.side_effect = _run_async_returning([])
 
         handle_geocode_request(
             "corr-7",

@@ -28,12 +28,16 @@ import logging
 import math
 import os
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.agents.parking import MAX_AVAILABILITY_AGE_MINUTES
 from src.db.models import SpeedCamera, TrafficEdge, TrafficNode
+
+if TYPE_CHECKING:
+    from src.agents.queue_overlay import QueueSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -724,6 +728,80 @@ async def _parking_for_destination(
         return [], "unavailable"
 
 
+# ---------- Queue comparison ----------
+
+
+@dataclass(frozen=True)
+class _OriginalRoute:
+    nodes: list[int]
+    edges: list[int]
+    cost_hours: float
+    delay_hours: float
+    rerouted: bool
+
+
+def _compare_without_queue(
+    graph: RoadGraph, snapshot: QueueSnapshot, start_id: int, end_id: int,
+    bbox: SearchBox | None, chosen_hours: float,
+) -> _OriginalRoute | None:
+    overrides = {
+        eid: edge.base_hours for eid, edge in snapshot.edges.items() if edge.penalty_hours > 0
+    }
+    if not overrides:
+        return None
+    original = astar(graph, start_id, end_id, weight_overrides=overrides, search_box=bbox)
+    if original is None:
+        return None
+    nodes, edges, _ = original
+    delay = snapshot.delay_hours(edges)
+    if not delay:
+        return None
+    cost = route_cost_hours(graph, nodes, edges)
+    saved_s = (cost - chosen_hours) * 3600
+    # Suppress floating-point noise at exactly one second, not display rounding.
+    rerouted = saved_s > 1 and not math.isclose(saved_s, 1, abs_tol=1e-9, rel_tol=0)
+    return _OriginalRoute(nodes, edges, cost, delay, rerouted)
+
+
+def _route_coordinates(graph: RoadGraph, nodes: list[int]) -> list[list[float]]:
+    coordinates = []
+    for nid in nodes:
+        node = graph.nodes.get(nid)
+        if node is None:
+            logger.warning("path contains node %s missing from graph; skipping in coordinates", nid)
+            continue
+        coordinates.append([node.latitude, node.longitude])
+    return coordinates
+
+
+def _queue_cameras(
+    graph: RoadGraph, snapshot: QueueSnapshot, edges: list[int],
+    geometries: dict[int, list[tuple[float, float]]], *, congested_only: bool = False,
+) -> list[dict]:
+    cameras = []
+    for eid in dict.fromkeys(edges):
+        delay = snapshot.edges.get(eid)
+        if delay is None:
+            continue
+        edge = graph.edges[eid]
+        shape = build_route_polyline(
+            graph, [edge.source_node_id, edge.target_node_id], [eid], geometries
+        )
+        for cid in delay.camera_ids:
+            camera = snapshot.cameras[cid]
+            if congested_only and camera.state != "congested":
+                continue
+            cameras.append({
+                "camera_id": cid, "name": camera.name,
+                "latitude": camera.latitude, "longitude": camera.longitude,
+                "state": camera.state, "consecutive_uncleared": camera.consecutive_uncleared,
+                "cycles": list(camera.cycles), "observed_at": camera.observed_at,
+                "snapshot_url": camera.snapshot_url, "approach_coordinates": shape,
+                "penalty_min": round(delay.penalty_hours * 60, 2) if cid == delay.winner_id else 0.0,
+            })
+    return cameras
+
+
 # ---------- Entry point ----------
 
 
@@ -740,17 +818,14 @@ async def plan_optimal_route(
 ) -> dict:
     """Plan top-K routes from origin to destination.
 
-    Returns a JSON-serialisable dict matching `RouteResponse` schema:
-    `{"routes": [RouteItem, ...], "error": str | None}`.
-
-    `weight_provider` is reserved for future per-request reweighting (e.g.
-    avoid-tolls overrides). Phase 1 trusts the latest WeightProvider state
-    already applied to the graph.
+    Returns a JSON-serialisable RouteResponse. Graph search and comparison use
+    one synchronous view of current weights; I/O only enriches those results.
     `user_id` is reserved for PersonalizedWeightProvider; Phase 1 ignores it.
     """
-    from src.mcp_servers.routing_tool import RouteItem, RouteResponse
+    from src.agents.queue_overlay import EMPTY_SNAPSHOT
+    from src.mcp_servers.routing_tool import QueueBaseline, RouteItem, RouteResponse
 
-    _ = weight_provider, user_id  # accepted, unused in phase 1
+    _ = user_id
 
     if not graph.nodes:
         return RouteResponse(routes=[], error="road network not loaded").model_dump()
@@ -802,6 +877,8 @@ async def plan_optimal_route(
             ))
     start_id, end_id = endpoints
 
+    take_snapshot = getattr(weight_provider, "snapshot", None)
+    snapshot = take_snapshot() if callable(take_snapshot) else EMPTY_SNAPSHOT
     raw_routes: list[tuple[list[int], list[int], float]] = []
     for padding_ratio, min_padding_km in (
         (DEFAULT_PADDING_RATIO, DEFAULT_MIN_PADDING_KM),
@@ -825,7 +902,10 @@ async def plan_optimal_route(
             error="no path found between origin and destination",
         ).model_dump()
 
-    # Aggregate edges -> one DB query for cameras.
+    # Do not yield until every cost and the rerouting decision have been fixed.
+    original = _compare_without_queue(graph, snapshot, start_id, end_id, bbox, raw_routes[0][2])
+
+    # Aggregate edges -> one DB query for speed cameras.
     all_edge_ids = {eid for _, edges, _ in raw_routes for eid in edges}
     cameras_by_edge: dict[int, list[dict]] = {}
     if all_edge_ids:
@@ -850,6 +930,8 @@ async def plan_optimal_route(
         session, dest_lat, dest_lng,
     )
 
+    if original is not None:
+        all_edge_ids.update(original.edges)
     try:
         geometries = await load_edge_geometries(session, all_edge_ids)
     except Exception as exc:
@@ -871,21 +953,16 @@ async def plan_optimal_route(
                 if key not in seen_cams:
                     seen_cams.add(key)
                     cameras.append(cam)
-        coordinates: list[list[float]] = []
-        for nid in nodes:
-            node = graph.nodes.get(nid)
-            if node is None:
-                logger.warning("path contains node %s missing from graph; skipping in coordinates", nid)
-                continue
-            coordinates.append([node.latitude, node.longitude])
         routes_out.append(
             RouteItem(
                 path=nodes,
                 edges=edges,
-                coordinates=coordinates,
+                coordinates=_route_coordinates(graph, nodes),
                 polyline=build_route_polyline(graph, nodes, edges, geometries),
                 road_names=road_names,
                 estimated_time_min=round(cost_hours * 60.0, 2),
+                queue_delay_min=round(snapshot.delay_hours(edges) * 60, 2),
+                queue_cameras=_queue_cameras(graph, snapshot, edges, geometries),
                 distance_km=round(distance_km, 3),
                 speed_cameras=cameras,
                 parking_suggestions=parking_suggestions if idx == 0 else [],
@@ -893,7 +970,20 @@ async def plan_optimal_route(
             )
         )
 
-    return RouteResponse(routes=routes_out).model_dump()
+    baseline = None
+    if original is not None:
+        baseline = QueueBaseline(
+            edges=original.edges,
+            coordinates=_route_coordinates(graph, original.nodes),
+            polyline=build_route_polyline(graph, original.nodes, original.edges, geometries),
+            estimated_time_min=round(original.cost_hours * 60, 2),
+            estimated_time_min_without_queue=round((original.cost_hours - original.delay_hours) * 60, 2),
+            rerouted=original.rerouted,
+            queue_cameras=_queue_cameras(
+                graph, snapshot, original.edges, geometries, congested_only=True,
+            ),
+        )
+    return RouteResponse(routes=routes_out, queue_baseline=baseline).model_dump()
 
 
 def _valid_coordinate(lat: float, lng: float) -> bool:

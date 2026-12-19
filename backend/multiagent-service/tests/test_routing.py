@@ -269,10 +269,12 @@ async def test_plan_optimal_route_response_shape_success():
             k=3,
         )
 
-    assert set(out.keys()) == {"routes", "error"}
+    assert set(out.keys()) == {"routes", "error", "queue_baseline"}
+    assert out["queue_baseline"] is None
     assert out["error"] is None
     assert len(out["routes"]) >= 1
     r0 = out["routes"][0]
+    assert r0["queue_delay_min"] == 0 and r0["queue_cameras"] == []
     for key in ("path", "edges", "road_names",
                 "estimated_time_min", "distance_km",
                 "speed_cameras", "parking_suggestions"):
