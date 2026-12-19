@@ -9,6 +9,7 @@ containers, infrastructure services, persistent stores, and external systems.
 ```mermaid
 flowchart LR
     user["User<br/>Browser"]
+    operator["Local operator<br/>127.0.0.1:8010"]
 
     subgraph client["Client"]
         spa["frontend<br/>React 19 + TypeScript<br/>Leaflet map + chat UI"]
@@ -23,10 +24,12 @@ flowchart LR
         chat["ChatAgent<br/>DeepSeek tool-calling<br/>plan_route tool"]
         geocode["Geocoding agent<br/>Nominatim client"]
         refresh["Background refreshers<br/>TDX VD + parking availability"]
+        cctv["cctv-service<br/>YOLO + Deep SORT<br/>phase counter + decision tree"]
+        overlay["QueueAwareWeightProvider<br/>base weights + approach delays<br/>30 s expiry check"]
     end
 
     subgraph messaging["Messaging"]
-        kafka["Kafka<br/>request/response topics"]
+        kafka["Kafka<br/>request/response + queue.event"]
         zk["ZooKeeper"]
         kafka_ui["Kafka UI<br/>optional inspector"]
     end
@@ -34,6 +37,7 @@ flowchart LR
     subgraph data["Data Stores"]
         db["TimescaleDB / PostgreSQL + PostGIS<br/>traffic_node, traffic_edge<br/>vd_reading, speed_camera<br/>parking_lot, parking_availability"]
         redis["Redis<br/>cache infrastructure"]
+        clips["Local camera clips<br/>read-only MP4 + sidecars"]
     end
 
     subgraph bootstrap["Bootstrap / One-shot Jobs"]
@@ -46,6 +50,7 @@ flowchart LR
         deepseek["DeepSeek API<br/>OpenAI-compatible chat"]
         nominatim["OpenStreetMap Nominatim<br/>address geocoding"]
         tdx["TDX Traffic Live VD<br/>Taipei live speeds"]
+        player["Taipei CCTV player<br/>bounded HLS segment"]
         taipei["data.taipei<br/>parking availability"]
         geofabrik["Geofabrik OSM extract<br/>Taiwan PBF"]
     end
@@ -54,6 +59,12 @@ flowchart LR
     nginx -->|"static assets"| spa
     spa -->|"fetch /api/v1/route<br/>/api/v1/chat/message<br/>/api/v1/geocode"| nginx
     nginx -->|"proxy /api/*"| main
+    spa -->|"GET /cctv/cameras/…/snapshot.jpg<br/>observedAt"| nginx
+    nginx -->|"snapshot GET only, dynamic DNS"| cctv
+    operator -->|"replay / live-segment / stop"| cctv
+    clips -->|"replay with annotated phases"| cctv
+    player -->|"one segment, at most 150 s"| cctv
+    cctv -->|"queue.event keyed by camera_id"| kafka
 
     main -->|"register correlation ID"| pending
     main -->|"produce route.request<br/>chat.request<br/>geocode.request"| kafka
@@ -62,6 +73,8 @@ flowchart LR
     pending -->|"HTTP JSON response"| main
 
     kafka -->|"consume request topics"| multi
+    kafka -->|"queue.event, no reply"| multi
+    multi -->|"validated event on main loop"| overlay
     multi --> routing
     multi --> chat
     multi --> geocode
@@ -70,7 +83,8 @@ flowchart LR
 
     routing -->|"load graph + query cameras/parking"| db
     refresh -->|"insert live readings<br/>rebuild weights"| db
-    refresh -->|"apply weights"| routing
+    refresh -->|"rebuild base weights"| overlay
+    overlay -->|"apply weights + freeze route snapshot"| routing
     main -->|"JPA datasource"| db
     main -->|"Spring Redis config"| redis
     multi -->|"DATABASE_URL"| db
@@ -99,11 +113,39 @@ flowchart LR
 2. `main-service` validates coordinates, creates a UUID correlation ID, stores a
    pending future, and publishes `route.request`.
 3. `multiagent-service` consumes `route.request`, runs A* over the in-memory
-   `RoadGraph`, enriches the best routes with speed cameras and parking
-   suggestions, and publishes `route.response`.
+   `RoadGraph`, enriches the best routes with speed cameras, queue evidence
+   and parking suggestions, and publishes `route.response`.
 4. `main-service` consumes `route.response`, completes the matching pending
    request, and returns HTTP JSON to the SPA. If no response arrives within
    30 seconds, it returns HTTP 504.
+
+### Optional CCTV Queue Evidence
+
+1. Each configured camera has one worker. Replay uses labelled green phases;
+   live segments use the calibrated signal region. The worker tracks only the
+   original queue through each green. It keeps one redacted decision still
+   and a separate redacted preview in memory. Raw media is not served.
+2. The worker publishes an ordered `queue.event` at the end of each complete
+   cycle and one final `offline` on shutdown, replacement, or failure. These
+   are not requests: the consumer validates the key, UTC time and payload,
+   then applies updates on the same event loop as A* and VD weight refresh.
+3. Two consecutive uncleared cycles enable the delay. For each matched
+   inbound edge, add the largest active measured period (scaled by
+   `QUEUE_PENALTY_CYCLES`, default 1) to its VD base *once*. Equal delays use
+   the smallest camera ID. Offline removes only that camera immediately;
+   the 30-second sweep expires active observations older than `QUEUE_STALE_S`
+   (default 300). Duplicate and older events cannot revive a retired delay.
+4. Before any database await, routing freezes the evidence, computes the
+   selected routes and searches again with base weights to identify an
+   affected original route. Both ETAs include interior signal stops.
+   `queueDelayMin` is already part of the ETA; `queueBaseline` is a comparison,
+   not another surcharge. Only a raw cost difference above one second sets
+   `rerouted`. The same payload is available through chat; the LLM sees only
+   the existing route summary, not camera data.
+5. The web map reflects the last query, not a push feed. It requests the
+   exact `observedAt` still; a replaced image returns 404, not a newer frame.
+   Control requests stay local. An absent camera service does not prevent
+   route planning or nginx startup. See the [service runbook](../backend/cctv-service/README.md).
 
 ### Chat With Optional Route Result
 
@@ -146,6 +188,9 @@ flowchart LR
 | REST to Kafka bridge | `backend/main-service/src/main/kotlin/com/potato/mainservice/controller/*.kt`, `backend/main-service/src/main/kotlin/com/potato/mainservice/kafka/*.kt` |
 | Multiagent startup/runtime | `backend/multiagent-service/main.py`, `backend/multiagent-service/src/kafka/runtime.py` |
 | Kafka topic handlers | `backend/multiagent-service/src/kafka/consumer.py`, `backend/multiagent-service/src/kafka/producer.py` |
+| CCTV capture, inference and events | `backend/cctv-service/main.py`, `backend/cctv-service/src/pipeline.py`, `backend/cctv-service/src/publisher.py` |
+| Queue validation and weights | `backend/multiagent-service/src/agents/queue_event.py`, `backend/multiagent-service/src/agents/queue_overlay.py` |
+| Route evidence on the map | `frontend/src/lib/queueOverlay.ts`, `frontend/src/components/MapView.tsx`, `frontend/src/components/QueueDetailPanel.tsx` |
 | Routing and tool interface | `backend/multiagent-service/src/agents/routing.py`, `backend/multiagent-service/src/mcp_servers/routing_tool.py` |
 | Chat, geocoding, live data | `backend/multiagent-service/src/agents/chat_agent.py`, `backend/multiagent-service/src/agents/geocoding.py`, `backend/multiagent-service/src/agents/vd_traffic.py`, `backend/multiagent-service/src/agents/parking.py` |
 | Database models | `backend/multiagent-service/src/db/models.py`, `infra/init-db/*.sql` |

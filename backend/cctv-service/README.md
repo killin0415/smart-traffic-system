@@ -38,6 +38,11 @@ uv run python scripts/record_cctv_clip.py --camera-id <CCTVID> --ccd-id <播放�
    分別量測尖峰及離峰相鄰兩次綠燈起點間隔 P，記下方向、時段及時制；
    選擇使 `0.75C < P <= 1.5C` 成立的 C。不同時制的片段可在 sidecar
    指定正的 `cycle_length_s`；即時模式只在符合相機設定的時段使用。
+   可先用 `uv run python scripts/check_cctv_signal.py <錄下的.mp4> --roi X Y W H --cycle-length-s 90`
+   檢查同段綠燈起點間隔（90 僅為示例，可省略整個 `--cycle-length-s` 參數）。
+   工具用與即時模式相同的 ROI 判讀規則，不寫入任何設定或標註。起點不足兩個、
+   讀取失敗或實測間隔超出指定範圍會回傳 1。請人工確認燈號、方向及中間未漏輪；
+   即使量到起點間隔，跨段或片尾未結束的綠燈也不能拿來標註。
 2. 在 `config/cameras.json` 陣列中每支鏡頭填一個物件。下例只示範
    欄位，數值並非實測，請用原始解析度的像素校準。停止線兩點須相異，
    上游參考點不可在線上。座標取路口，而非拍攝點；方向為車輛進入路口的
@@ -107,3 +112,5 @@ Invoke-RestMethod "$cam/live-segment" -Method Post -ContentType application/json
 必須把事件的原始 UTC 字串做 URL 編碼後放入 `observedAt`，404 不應改取
 其他畫面。每個週期結束後重新規劃，首輪未消散不加時，連續兩輪才加時；
 離線或過期後再查，加成應消失。這不是推播式導航。
+
+詳見[整合驗收與實測進度](../../references/cctv-queue-acceptance.md)。

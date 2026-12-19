@@ -54,6 +54,7 @@ Then open <http://localhost:5173>.
 | Port | Service | Purpose |
 |---|---|---|
 | 5173 | frontend (nginx) | SPA + reverse-proxies `/api/*` to main-service |
+| 8010 | cctv-service | Loopback-only control API and redacted snapshots |
 | 8081 | main-service | REST API (also reachable through the SPA proxy) |
 | 8090 | kafka-ui | Optional Kafka inspector |
 | 5432 | timescaledb | DB (exposed for local tooling) |
@@ -100,12 +101,21 @@ npm run dev
 
 Open <http://localhost:5173>.
 
+### 5. Optional CCTV detection
+
+See [camera setup, recording and training](backend/cctv-service/README.md).
+Run `uv run python main.py` in `backend/cctv-service`. To enable the overlay
+outside Compose, add `queue.event` to the multiagent service's
+`KAFKA_SUBSCRIBE_TOPICS` alongside the three request topics. Re-run a route
+query to see the latest cycle; the map does not poll or add the delay twice.
+
 ### Tests
 
 | Service | Command |
 |---|---|
 | multiagent | `Set-Location backend\multiagent-service; uv run pytest` |
 | main-service | `Set-Location backend\main-service; .\gradlew.bat test` |
+| cctv-service | `Set-Location backend\cctv-service; uv run pytest` |
 | frontend | `Set-Location frontend; npm test` (Vitest, run-once) |
 
 ### Type / build checks (frontend)

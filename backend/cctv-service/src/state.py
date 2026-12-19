@@ -7,6 +7,11 @@ from src.cycle import Cycle
 TICK = timedelta(microseconds=1)
 
 
+def within_period(gap_s: float, period_s: float) -> bool:
+    """Strict lower bound: a missed start must not look like one slow cycle."""
+    return 0.75 * period_s < gap_s <= 1.5 * period_s
+
+
 class QueueState:
     def __init__(self):
         self.last_observed = None  # survives stop/replacement to break clock ties
@@ -38,7 +43,7 @@ class QueueState:
         delta = None
         if self.previous is not None:
             gap = (cycle.media_start - self.previous).total_seconds()
-            if 0.75 * period < gap <= 1.5 * period:
+            if within_period(gap, period):
                 delta = gap
             else:
                 self._clear_history()

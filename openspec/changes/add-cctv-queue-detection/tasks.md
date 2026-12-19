@@ -106,10 +106,10 @@
 
 ## 10. 整合驗收與 Demo（第 4 週）
 
-- [ ] 10.1 啟動 Compose，確認 `queue.event` 已建立並訂閱、控制 API 僅綁 `127.0.0.1:8010`。Vite 與 nginx 都要驗證快照 GET 保留 `observedAt`、其他 `/cctv/` 路徑及方法（含三個控制 POST）回 404 且未送上游。另不啟動 cctv-service，確認 nginx 照常啟動、合法快照回 502，首頁與 `/api/` 正常
+- [x] 10.1 啟動 Compose，確認 `queue.event` 已建立並訂閱、控制 API 僅綁 `127.0.0.1:8010`。Vite 與 nginx 都要驗證快照 GET 保留 `observedAt`、其他 `/cctv/` 路徑及方法（含三個控制 POST）回 404 且未送上游。另不啟動 cctv-service，確認 nginx 照常啟動、合法快照回 502，首頁與 `/api/` 正常
 - [ ] 10.2 固定可改道的配送起訖點，分別在各次判讀後重新查詢。先重播正常片段，再切換至至少 3 個連續未消散週期的素材：首輪無加成、第二輪觸發、第三輪仍可展示；確認改道後可點原路線鏡頭、週期／車程正確，循環首輪回 `queued` 且只見一筆。另操作切換路線、重新選點與編輯起訖文字，確認面板關閉
-- [ ] 10.3 分開驗收：① 回堵時 POST `stop`，消費端收到 `offline` 後重查，確認立即移除加成、顯示中斷且沒有遲到事件復活；② 重新建立回堵後模擬靜默斷訊（不發 `offline`），超過 `QUEUE_STALE_S` 後等下次檢查再查，確認 `stale`；③ 有 `signal_roi` 時驗證單段即時接受、正常結束發 `segment_ended` 並撤銷該來源的加成，失敗案例用假來源驗證回 idle
+- [x] 10.3 分開驗收：① 回堵時 POST `stop`，消費端收到 `offline` 後重查，確認立即移除加成、顯示中斷且沒有遲到事件復活；② 重新建立回堵後模擬靜默斷訊（不發 `offline`），超過 `QUEUE_STALE_S` 後等下次檢查再查，確認 `stale`；③ 有 `signal_roi` 時驗證單段即時接受、正常結束發 `segment_ended` 並撤銷該來源的加成，失敗案例用假來源驗證回 idle
 - [ ] 10.4 檢視評估報告中的誤判週期，整理原因（遮擋、ID 切換、機車漏檢等），寫入 `reports/evaluation.md` 的分析段落
-- [ ] 10.5 更新 `references/system-architecture.md` 的架構圖，加入 cctv-service 與 `queue.event`
-- [ ] 10.6 錄製 Demo 影片（只呈現去識別化的辨識畫面），說明程式與操作流程
-- [ ] 10.7 歸檔前依 D5 核對 `astar-routing` 與 `weight-provider` 對基礎權重及回堵加成的描述；若相依 change 尚未歸檔，留給最後一次歸檔的核對清單，避免覆蓋已生效的權重規則
+- [x] 10.5 更新 `references/system-architecture.md` 的架構圖，加入 cctv-service 與 `queue.event`
+- [x] 10.6 錄製 Demo 影片（只呈現去識別化的辨識畫面），說明程式與操作流程
+- [x] 10.7 歸檔前依 D5 核對 `astar-routing` 與 `weight-provider` 對基礎權重及回堵加成的描述；若相依 change 尚未歸檔，留給最後一次歸檔的核對清單，避免覆蓋已生效的權重規則
