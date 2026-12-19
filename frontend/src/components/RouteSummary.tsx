@@ -16,6 +16,7 @@ export default function RouteSummary() {
   const route = currentRoute.routes[safeIndex]
   const distanceKm = route.distanceKm.toFixed(1)
   const timeMin = Math.round(route.estimatedTimeMin)
+  const delay = route.queueDelayMin ?? 0
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-700 dark:bg-slate-800">
@@ -51,6 +52,11 @@ export default function RouteSummary() {
         <div>
           <dt className="text-xs text-slate-500 dark:text-slate-400">預估時間</dt>
           <dd className="font-semibold">{timeMin} 分鐘</dd>
+          {delay > 0 && (
+            <dd className="mt-0.5 text-xs font-medium text-red-700 dark:text-red-300">
+              含路口回堵 +{Math.max(1, Math.round(delay))} 分鐘
+            </dd>
+          )}
         </div>
         <div>
           <dt className="text-xs text-slate-500 dark:text-slate-400">測速照相</dt>

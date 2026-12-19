@@ -29,12 +29,14 @@ export interface SetRouteOptions {
 interface RouteSlice {
   currentRoute: RouteResponse | null
   selectedRouteIndex: number
+  selectedQueueCameraId: string | null
   originMarker: [number, number] | null
   destMarker: [number, number] | null
   originText: string
   destText: string
   setCurrentRoute(route: RouteResponse | null, options?: SetRouteOptions): void
   setSelectedRouteIndex(index: number): void
+  setSelectedQueueCameraId(id: string | null): void
   setOriginMarker(marker: [number, number] | null, label?: string): void
   setDestMarker(marker: [number, number] | null, label?: string): void
   setOriginText(text: string): void
@@ -103,9 +105,14 @@ function applyThemeToDocument(theme: Theme) {
   }
 }
 
-export const useAppStore = create<AppState>((set, get) => ({
+const clearedRoute = {
   currentRoute: null,
   selectedRouteIndex: 0,
+  selectedQueueCameraId: null,
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
+  ...clearedRoute,
   originMarker: null,
   destMarker: null,
   originText: '',
@@ -113,8 +120,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setCurrentRoute(route, options = {}) {
     if (route === null) {
       set({
-        currentRoute: null,
-        selectedRouteIndex: 0,
+        ...clearedRoute,
         originMarker: null,
         destMarker: null,
         originText: '',
@@ -129,8 +135,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       const lastPoint = coords[coords.length - 1]
       const last: [number, number] = [lastPoint[0], lastPoint[1]]
       set({
+        ...clearedRoute,
         currentRoute: route,
-        selectedRouteIndex: 0,
         originMarker: first,
         destMarker: last,
         originText: formatPoint(first),
@@ -138,39 +144,40 @@ export const useAppStore = create<AppState>((set, get) => ({
       })
       return
     }
-    set({ currentRoute: route, selectedRouteIndex: 0 })
+    set({ ...clearedRoute, currentRoute: route })
   },
   setSelectedRouteIndex(index) {
-    set({ selectedRouteIndex: index })
+    set({ selectedRouteIndex: index, selectedQueueCameraId: null })
+  },
+  setSelectedQueueCameraId(id) {
+    set({ selectedQueueCameraId: id })
   },
   setOriginMarker(marker, label) {
     set({
       originMarker: marker,
       originText: marker ? (label ?? formatPoint(marker)) : '',
-      currentRoute: null,
-      selectedRouteIndex: 0,
+      ...clearedRoute,
     })
   },
   setDestMarker(marker, label) {
     set({
       destMarker: marker,
       destText: marker ? (label ?? formatPoint(marker)) : '',
-      currentRoute: null,
-      selectedRouteIndex: 0,
+      ...clearedRoute,
     })
   },
   setOriginText(text) {
     set((state) =>
       text === state.originText
-        ? {}
-        : { originText: text, originMarker: null, currentRoute: null, selectedRouteIndex: 0 },
+        ? state
+        : { originText: text, originMarker: null, ...clearedRoute },
     )
   },
   setDestText(text) {
     set((state) =>
       text === state.destText
-        ? {}
-        : { destText: text, destMarker: null, currentRoute: null, selectedRouteIndex: 0 },
+        ? state
+        : { destText: text, destMarker: null, ...clearedRoute },
     )
   },
 

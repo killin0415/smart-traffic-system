@@ -1,4 +1,5 @@
 import MapView from './components/MapView'
+import QueueDetailPanel from './components/QueueDetailPanel'
 import RouteForm from './components/RouteForm'
 import RouteSummary from './components/RouteSummary'
 import ChatPanel from './components/ChatPanel'
@@ -14,16 +15,17 @@ export default function App() {
         </h1>
         <ThemeToggle />
       </header>
-      <main className="flex flex-1 flex-col gap-3 overflow-hidden p-3 md:flex-row">
-        <aside className="flex w-full shrink-0 flex-col gap-3 md:w-[360px] md:max-w-[360px]">
+      <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 md:flex-row md:overflow-hidden">
+        <aside className="contents shrink-0 flex-col gap-3 md:flex md:w-[360px] md:overflow-y-auto">
           <RouteForm />
           <RouteSummary />
-          <div className="min-h-[260px] flex-1">
+          <div className="order-last min-h-[260px] flex-1 md:order-none">
             <ChatPanel />
           </div>
         </aside>
-        <section className="flex-1 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
+        <section className="relative isolate min-h-[28rem] flex-1 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 md:min-h-0">
           <MapView />
+          <QueueDetailPanel />
         </section>
       </main>
       <Toast />

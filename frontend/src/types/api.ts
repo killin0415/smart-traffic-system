@@ -16,6 +16,39 @@ export interface ParkingSuggestion {
   distanceM: number
 }
 
+export interface QueueCycle {
+  greenStart: string
+  greenEnd: string
+  queuedAtGreenStart: number
+  crossedDuringGreen: number
+  remainingAtGreenEnd: number
+  uncleared: boolean
+}
+
+export interface QueueCamera {
+  cameraId: string
+  name: string
+  latitude: number
+  longitude: number
+  state: 'clear' | 'queued' | 'congested' | 'offline' | 'stale'
+  consecutiveUncleared: number
+  penaltyMin: number
+  cycles: QueueCycle[]
+  snapshotUrl: string | null
+  observedAt: string
+  approachCoordinates: [number, number][]
+}
+
+export interface QueueBaseline {
+  edges: number[]
+  coordinates: [number, number][]
+  polyline?: [number, number][]
+  estimatedTimeMin: number
+  estimatedTimeMinWithoutQueue: number
+  rerouted: boolean
+  queueCameras?: QueueCamera[]
+}
+
 export interface RouteItem {
   path: number[]
   edges: number[]
@@ -26,6 +59,9 @@ export interface RouteItem {
   roadNames: string[]
   estimatedTimeMin: number
   distanceKm: number
+  /** Already included in estimatedTimeMin. */
+  queueDelayMin?: number
+  queueCameras?: QueueCamera[]
   speedCameras: SpeedCamera[]
   parkingSuggestions: ParkingSuggestion[]
   /** Best route only. `unavailable` = no recent parking data (not "no space"). */
@@ -35,6 +71,7 @@ export interface RouteItem {
 export interface RouteResponse {
   correlationId?: string | null
   routes: RouteItem[]
+  queueBaseline?: QueueBaseline | null
   error?: string | null
 }
 

@@ -96,13 +96,13 @@
 
 ## 9. 前端（第 3 週）
 
-- [ ] 9.1 `src/types/api.ts` 新增 `QueueCycle`、`QueueCamera`（`snapshotUrl` 可空）、`QueueBaseline`（含 `polyline?`、`queueCameras?`）；`RouteItem` 加 `queueDelayMin?`、`queueCameras?`；`RouteResponse` 加可空的 `queueBaseline?`
-- [ ] 9.2 `src/store/index.ts` 新增 `selectedQueueCameraId` 與 setter；`setCurrentRoute`（含清空、一般結果及 `anchorMarkers`）、`setSelectedRouteIndex`、`setOriginMarker`、`setDestMarker`、`setOriginText`、`setDestText` 都同步清空選擇。`src/store/index.test.ts` 覆蓋六個動作與文字相同時維持原狀的兩個分支
-- [ ] 9.3 新增 `src/lib/queueOverlay.ts` 與 `src/lib/queueOverlay.test.ts`：狀態顏色、回堵路段、原路線形狀（`polyline` 不足 2 點退回 `coordinates`）、有比較物件即合併兩處鏡頭並以 `cameraId` 去重（虛線才受 `rerouted` 限制），兼容舊回應
-- [ ] 9.4 `src/components/MapView.tsx`：畫出 CCTV marker、紅色回堵路段、有比較時的原路線回堵鏡頭及 `rerouted=true` 時的原路線虛線，調整視野。點選開啟詳情，事件不應誤觸選點；路線清除後移除回堵圖層。新增 `src/components/MapView.test.tsx`，以替身驗證圖層、點擊、完全繞開時的原路線鏡頭（含恰差 1 秒、無虛線時仍可點選且延遲不重算）、切換與清空
-- [ ] 9.5 在 `src/App.tsx` 掛載 `src/components/QueueDetailPanel.tsx`：顯示名稱、狀態、0–2 輪有效週期、改道前後車程與「僅供比較」附註。圖片附 URL 編碼的 `observedAt` 指定判讀定格，無 URL 不發請求，載入失敗顯示替代文字；處理離線、過期與關閉
-- [ ] 9.6 `src/components/RouteSummary.tsx`：只在選中路線 `queueDelayMin > 0` 時顯示「含路口回堵 +N 分鐘」，不重複加入原路線延遲
-- [ ] 9.7 `src/components/QueueDetailPanel.test.tsx`（`rerouted` true／false、原路線鏡頭、offline／stale、無週期／URL、圖片參數、舊連結 404 不回退與載入失敗、關閉按鈕）與 `src/components/RouteSummary.test.tsx`（有／無延遲、缺欄位）；在 `frontend/` 執行 `npm test` 和 `npm run build`
+- [x] 9.1 `src/types/api.ts` 新增 `QueueCycle`、`QueueCamera`（`snapshotUrl` 可空）、`QueueBaseline`（含 `polyline?`、`queueCameras?`）；`RouteItem` 加 `queueDelayMin?`、`queueCameras?`；`RouteResponse` 加可空的 `queueBaseline?`
+- [x] 9.2 `src/store/index.ts` 新增 `selectedQueueCameraId` 與 setter；`setCurrentRoute`（含清空、一般結果及 `anchorMarkers`）、`setSelectedRouteIndex`、`setOriginMarker`、`setDestMarker`、`setOriginText`、`setDestText` 都同步清空選擇。`src/store/index.test.ts` 覆蓋六個動作與文字相同時維持原狀的兩個分支
+- [x] 9.3 新增 `src/lib/queueOverlay.ts` 與 `src/lib/queueOverlay.test.ts`：狀態顏色、回堵路段、原路線形狀（`polyline` 不足 2 點退回 `coordinates`）、有比較物件即合併兩處鏡頭並以 `cameraId` 去重（虛線才受 `rerouted` 限制），兼容舊回應
+- [x] 9.4 `src/components/MapView.tsx`：畫出 CCTV marker、紅色回堵路段、有比較時的原路線回堵鏡頭及 `rerouted=true` 時的原路線虛線，調整視野。點選開啟詳情，事件不應誤觸選點；路線清除後移除回堵圖層。新增 `src/components/MapView.test.tsx`，以替身驗證圖層、點擊、完全繞開時的原路線鏡頭（含恰差 1 秒、無虛線時仍可點選且延遲不重算）、切換與清空
+- [x] 9.5 在 `src/App.tsx` 掛載 `src/components/QueueDetailPanel.tsx`：顯示名稱、狀態、0–2 輪有效週期、改道前後車程與「僅供比較」附註。圖片附 URL 編碼的 `observedAt` 指定判讀定格，無 URL 不發請求，載入失敗顯示替代文字；處理離線、過期與關閉
+- [x] 9.6 `src/components/RouteSummary.tsx`：只在選中路線 `queueDelayMin > 0` 時顯示「含路口回堵 +N 分鐘」，不重複加入原路線延遲
+- [x] 9.7 `src/components/QueueDetailPanel.test.tsx`（`rerouted` true／false、原路線鏡頭、offline／stale、無週期／URL、圖片參數、舊連結 404 不回退與載入失敗、關閉按鈕）與 `src/components/RouteSummary.test.tsx`（有／無延遲、缺欄位）；在 `frontend/` 執行 `npm test` 和 `npm run build`
 
 ## 10. 整合驗收與 Demo（第 4 週）
 
