@@ -387,12 +387,13 @@ def test_queue_cycle_each_field_required(queue_handler, caplog, field):
 
 @pytest.mark.parametrize(("field", "value"), [
     ("camera_id", "B"), ("camera_id", ""), ("camera_id", 3),
-    ("name", None), ("name", " \t "), ("latitude", True), ("latitude", "25"),
+    ("name", None), ("name", " \t "), ("name", "\ud800"), ("latitude", True), ("latitude", "25"),
     ("latitude", 91), ("longitude", -181), ("longitude", float("nan")),
     ("approach_bearing_deg", -1), ("approach_bearing_deg", 360),
     ("state", "stale"), ("state", "idle"), ("state", None),
     ("consecutive_uncleared", 1), ("consecutive_uncleared", -1), ("consecutive_uncleared", 2.0),
-    ("consecutive_uncleared", True), ("cycle_length_s", False), ("cycle_length_s", 0),
+    ("consecutive_uncleared", True), ("consecutive_uncleared", 2**31),
+    ("cycle_length_s", False), ("cycle_length_s", 0),
     ("cycle_length_s", -1), ("cycle_length_s", float("inf")), ("source", "idle"),
     ("reason", "stopped"), ("cycles", []), ("cycles", [None]), ("cycles", {}),
     ("snapshot_url", None), ("snapshot_url", ""), ("snapshot_url", "https://bad.example/pic"),
@@ -448,3 +449,9 @@ def test_empty_queue_cannot_be_uncleared(queue_handler, caplog):
     body = event()
     body["cycles"][0].update(queued_at_green_start=0, crossed_during_green=0, remaining_at_green_end=0)
     assert_rejected(queue_handler, caplog, body, "uncleared")
+
+
+def test_cycle_counts_must_fit_the_http_gateway_dto(queue_handler, caplog):
+    body = event()
+    body["cycles"][0].update(queued_at_green_start=2**31, remaining_at_green_end=2**31 - 1)
+    assert_rejected(queue_handler, caplog, body, "queued_at_green_start")

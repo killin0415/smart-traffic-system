@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 QUEUE_SNAP_RADIUS_M = 60
 BEARING_TOLERANCE_DEG = 35
+MAX_CLOCK_SKEW_S = 5
 
 
 def _bearing(source: routing.GraphNode, target: routing.GraphNode) -> float:
@@ -148,7 +149,13 @@ class QueueAwareWeightProvider:
         previous = self._latest.get(cid)
         if previous is not None and event.instant <= previous.instant:
             return
-        if (self._clock() - event.instant).total_seconds() > self.stale_s:
+        age_s = (self._clock() - event.instant).total_seconds()
+        if age_s < -MAX_CLOCK_SKEW_S:
+            # Do not advance the per-camera watermark past genuine future
+            # observations: a bad clock would otherwise suppress even offline.
+            logger.warning("camera_id=%s: observed_at is %.2fs in the future", cid, -age_s)
+            return
+        if age_s > self.stale_s:
             return
         if cid not in self._approaches:
             self._map(event)

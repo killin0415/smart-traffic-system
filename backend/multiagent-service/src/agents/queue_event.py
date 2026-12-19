@@ -35,7 +35,9 @@ def _utc(value: str) -> str:
 
 
 Timestamp = Annotated[str, AfterValidator(_utc)]
-Count = Annotated[int, Field(ge=0)]
+# A larger count would make the complete route/chat response unreadable by
+# the gateway's Kotlin Int fields, even for an otherwise valid route.
+Count = Annotated[int, Field(ge=0, le=2**31 - 1)]
 
 
 class QueueCycle(BaseModel):
@@ -88,6 +90,8 @@ class QueueEvent(BaseModel):
     def nonempty(cls, value):
         if not value.strip():
             raise ValueError("blank name")
+        # JSON escapes can carry lone surrogates even in a UTF-8 Kafka value.
+        value.encode("utf-8")
         return value.strip()
 
     @field_validator("cycles", mode="before")

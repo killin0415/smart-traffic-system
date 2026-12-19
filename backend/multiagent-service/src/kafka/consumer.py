@@ -11,7 +11,7 @@ Reliability model:
     boundary (undecodable key, tombstone / empty value, non-JSON or non-object
     payload, unknown topic) and is then handed to a bounded worker pool for
     its topic, so a slow chat turn can't hold up route or geocode requests.
-    Pool slots are acquired before submitting, which back-pressures polling.
+    Pause only a full topic's partitions, not the shared poll thread.
   - Requests carry a deadline: Kafka record time + REQUEST_TTL_SECONDS (the
     main-service HTTP wait). Stale requests are dropped instead of answered
     after the caller gave up, which makes `auto.offset.reset=earliest` safe:
@@ -501,11 +501,16 @@ def _record_deadline(msg) -> float | None:
 def _decode(msg) -> tuple[str, dict] | None:
     """Per-message error boundary. Returns (key, payload) or None to skip."""
     topic = msg.topic()
+    invalid_payload = logger.warning if topic == "queue.event" else logger.error
     raw_key = msg.key()
     if raw_key is None:
         key = ""
     elif isinstance(raw_key, bytes):
-        key = raw_key.decode("utf-8", errors="replace")
+        try:
+            key = raw_key.decode("utf-8")
+        except UnicodeDecodeError:
+            logger.warning("Invalid %s key=%r: expected UTF-8", topic, raw_key)
+            return None
     else:
         key = str(raw_key)
 
@@ -517,15 +522,15 @@ def _decode(msg) -> tuple[str, dict] | None:
         return None
     try:
         value = json.loads(raw_value.decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError, AttributeError) as exc:
-        logger.error(
-            "[Kafka Consumer] failed to decode message on topic=%s key=%s: %s (%d bytes)",
+    except (ValueError, AttributeError, RecursionError) as exc:
+        invalid_payload(
+            "[Kafka Consumer] failed to decode message payload on topic=%s key=%r: %s (%d bytes)",
             topic, key, type(exc).__name__, len(raw_value),
         )
         return None
     if not isinstance(value, dict):
-        logger.error(
-            "[Kafka Consumer] failed to decode message on topic=%s key=%s: "
+        invalid_payload(
+            "[Kafka Consumer] failed to decode message on topic=%s key=%r: "
             "payload is %s, expected a JSON object",
             topic, key, type(value).__name__,
         )
@@ -557,6 +562,37 @@ class _TopicPools:
 
     def __init__(self) -> None:
         self._pools: dict[str, tuple[concurrent.futures.ThreadPoolExecutor, threading.BoundedSemaphore]] = {}
+        self._paused: set[tuple[str, int]] = set()
+
+    def on_revoke(self, consumer, partitions) -> None:
+        # A partition can come back in the next generation without its old pause.
+        self._paused.difference_update((p.topic, p.partition) for p in partitions)
+        _on_revoke(consumer, partitions)
+
+    def apply_backpressure(self, consumer) -> bool:
+        """Pause before polling the next record so the backlog stays in Kafka.
+
+        Only the poll thread acquires slots and changes partition state. Workers
+        release capacity; a short poll while paused notices it promptly.
+        """
+        full = set()
+        for topic, (_, slots) in self._pools.items():
+            if slots.acquire(blocking=False):
+                slots.release()
+            else:
+                full.add(topic)
+        if not full and not self._paused:
+            return False
+        assigned = {(p.topic, p.partition): p for p in consumer.assignment()}
+        blocked = {key for key in assigned if key[0] in full}
+        pause = blocked - self._paused
+        resume = (self._paused - blocked) & assigned.keys()
+        if pause:
+            consumer.pause([assigned[key] for key in pause])
+        if resume:
+            consumer.resume([assigned[key] for key in resume])
+        self._paused = blocked
+        return bool(blocked)
 
     def _pool(self, topic: str):
         if topic not in self._pools:
@@ -571,7 +607,8 @@ class _TopicPools:
 
     def submit(self, topic: str, fn: Callable, *args) -> bool:
         executor, slots = self._pool(topic)
-        # Back-pressure: wait for a slot, but keep checking for shutdown.
+        # A rebalance during poll can still deliver an already-fetched message.
+        # Keep the bound rather than dropping that record or growing the queue.
         while not slots.acquire(timeout=0.5):
             if _stop_event.is_set():
                 return False
@@ -596,12 +633,12 @@ def _consumer_loop():
     topics = _resolve_topics()
     pools = _TopicPools()
     _set_status(running=True, topics=topics, assigned=set(), last_error=None)
-    consumer.subscribe(topics, on_assign=_on_assign, on_revoke=_on_revoke)
-    logger.info("[Kafka Consumer] Subscribed to topics: %s", topics)
-
     try:
+        consumer.subscribe(topics, on_assign=_on_assign, on_revoke=pools.on_revoke)
+        logger.info("[Kafka Consumer] Subscribed to topics: %s", topics)
         while not _stop_event.is_set():
-            msg = consumer.poll(1.0)
+            paused = pools.apply_backpressure(consumer)
+            msg = consumer.poll(0.05 if paused else 1.0)
 
             if msg is None:
                 continue
@@ -679,7 +716,7 @@ async def start_kafka_consumer():
         logger.info("[Kafka Consumer] Shutting down...")
         _stop_event.set()
         if thread is not None:
-            # Join off the event loop: in-flight handlers still need the loop
-            # to finish (or time out) their coroutines.
-            await asyncio.to_thread(thread.join, 10)
+            # Keep the loop and runtime available until the consumer has drained
+            # its bounded handlers and closed. A chat turn alone may outlast 10s.
+            await asyncio.to_thread(thread.join)
         raise

@@ -97,7 +97,7 @@ def test_bad_record_is_skipped_and_next_record_handled(monkeypatch, bad):
     with patch.dict(consumer_mod.TOPIC_HANDLERS,
                     {"chat.request": lambda k, d: seen.append(k)}):
         fake = _drive([bad, _good()])
-    assert "ok" in seen
+    assert seen == ["ok"]
     fake.close.assert_called_once()
 
 
@@ -109,6 +109,22 @@ def test_stale_request_is_dropped_fresh_one_handled(monkeypatch):
                     {"chat.request": lambda k, d: seen.append(k)}):
         _drive([stale, _good(b"new")])
     assert seen == ["new"]
+
+
+@pytest.mark.parametrize(("key", "payload", "fault"), [
+    (b"\xff", json.dumps(event(camera="\ufffd")).encode(), "key"),
+    (b"A", b"\xff", "payload"),
+    (b"A", b"[1, 2]", "payload"),
+    (b"A", b"{", "payload"),
+], ids=["key-bytes", "value-bytes", "non-object", "truncated-json"])
+def test_malformed_queue_record_never_reaches_handler(key, payload, fault, caplog):
+    # A lossy decode of the key must not turn invalid bytes into a matching camera ID.
+    assert consumer_mod._decode(_Msg("queue.event", key, payload)) is None
+    assert any(
+        record.levelname == "WARNING" and "queue.event" in record.message
+        and fault in record.message and "key=" in record.message
+        for record in caplog.records
+    )
 
 
 @pytest.mark.asyncio
@@ -167,6 +183,100 @@ def test_slow_chat_does_not_block_geocode(monkeypatch):
                     {"chat.request": slow_chat, "geocode.request": geocode}):
         _drive(msgs, settle=3.0)
     assert done["geocode"] < 0.5 < done["chat"]
+
+
+def test_saturated_chat_pool_pauses_only_chat_and_resumes_without_loss(monkeypatch):
+    monkeypatch.setenv("KAFKA_SUBSCRIBE_TOPICS", "chat.request,queue.event")
+    chat = MagicMock(topic="chat.request", partition=0)
+    camera = MagicMock(topic="queue.event", partition=0)
+    broker = MagicMock()
+    broker.assignment.return_value = [chat, camera]
+    paused = set()
+    broker.pause.side_effect = lambda parts: paused.update(p.topic for p in parts)
+    broker.resume.side_effect = lambda parts: paused.difference_update(p.topic for p in parts)
+    size = consumer_mod._POOL_SIZES["chat.request"] * consumer_mod._QUEUE_FACTOR
+    records = [_good(str(n).encode()) for n in range(size + 1)]
+    records.append(_Msg("queue.event", b"A", b"{}"))
+    handled, release, seen = threading.Event(), threading.Event(), []
+
+    def poll(_timeout):
+        for index, record in enumerate(records):
+            if record.topic() not in paused:
+                return records.pop(index)
+        time.sleep(0.005)
+        return None
+
+    def busy(key, _body):
+        release.wait(3)
+        seen.append(int(key))
+
+    broker.poll.side_effect = poll
+    consumer_mod._stop_event.clear()
+    with (
+        patch("src.kafka.consumer.Consumer", return_value=broker),
+        patch.dict(consumer_mod.TOPIC_HANDLERS, {
+            "chat.request": busy,
+            "queue.event": lambda *_: handled.set(),
+        }),
+    ):
+        thread = threading.Thread(target=consumer_mod._consumer_loop, daemon=True)
+        thread.start()
+        try:
+            # No chat worker is free, but the event must go through anyway.
+            assert handled.wait(1)
+            assert paused == {"chat.request"} and not seen
+            release.set()
+            until = time.monotonic() + 2
+            while len(seen) < size + 1 and time.monotonic() < until:
+                time.sleep(0.005)
+            assert sorted(seen) == list(range(size + 1))
+            assert not paused
+        finally:
+            release.set()
+            consumer_mod._stop_event.set()
+            thread.join(4)
+    assert not thread.is_alive()
+    broker.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_does_not_outlive_kafka_workers(monkeypatch):
+    started, release, draining = threading.Event(), threading.Event(), threading.Event()
+    real_join = threading.Thread.join
+
+    def accelerated_join(thread, timeout=None):
+        # Simulate a handler outlasting a timed join without sleeping ten seconds.
+        if thread.name == "kafka-consumer":
+            draining.set()
+            if timeout is not None:
+                timeout = 0.01
+        return real_join(thread, timeout)
+
+    def slow_chat(*_args):
+        started.set()
+        release.wait(3)
+
+    monkeypatch.setattr(threading.Thread, "join", accelerated_join)
+    broker = MagicMock()
+    records = [_good()]
+    broker.poll.side_effect = lambda _: records.pop() if records else time.sleep(0.005)
+    with (
+        patch("src.kafka.consumer.Consumer", return_value=broker),
+        patch.dict(consumer_mod.TOPIC_HANDLERS, {"chat.request": slow_chat}),
+    ):
+        task = asyncio.create_task(consumer_mod.start_kafka_consumer())
+        try:
+            assert await asyncio.to_thread(started.wait, 1)
+            task.cancel()
+            assert await asyncio.to_thread(draining.wait, 1)
+            await asyncio.sleep(0.05)
+            assert not task.done()
+            broker.close.assert_not_called()
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled()
+    broker.close.assert_called_once()
 
 
 def test_run_async_timeout_cancels_the_coroutine():

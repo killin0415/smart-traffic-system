@@ -155,6 +155,23 @@ def test_offline_tombstone_rejects_old_or_duplicate(provider, graph):
     assert provider.snapshot().cameras["A"].state == "congested"
 
 
+def test_future_timestamp_cannot_pin_weight_or_block_real_offline(provider, graph, caplog):
+    send(provider, at=NOW - timedelta(seconds=60))
+    send(provider, at=NOW + timedelta(days=1), seconds=600)
+    assert graph.get_weight(11) == pytest.approx(0.01 + 120 / 3600)
+    assert "observed_at" in caplog.text and "A" in caplog.text
+    send(provider, state="offline", at=NOW)
+    assert provider.snapshot().cameras["A"].state == "offline"
+    assert graph.get_weight(11) == 0.01
+
+
+def test_small_clock_skew_is_tolerated_but_excess_skew_never_maps(provider):
+    send(provider, at=NOW + timedelta(seconds=5, microseconds=1))
+    assert not provider.snapshot().edges
+    send(provider, at=NOW + timedelta(seconds=5))
+    assert provider.snapshot().cameras["A"].state == "congested"
+
+
 @pytest.mark.asyncio
 async def test_vd_rebuild_and_apply_refresh_base(provider, graph):
     inner = provider.inner

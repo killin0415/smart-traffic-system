@@ -135,6 +135,8 @@ flowchart LR
    the smallest camera ID. Offline removes only that camera immediately;
    the 30-second sweep expires active observations older than `QUEUE_STALE_S`
    (default 300). Duplicate and older events cannot revive a retired delay.
+   Events more than five seconds ahead of the consumer clock are discarded
+   before recording their timestamp, so clock errors cannot block later stops.
 4. Before any database await, routing freezes the evidence, computes the
    selected routes and searches again with base weights to identify an
    affected original route. Both ETAs include interior signal stops.
