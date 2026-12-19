@@ -91,8 +91,8 @@
 
 ## 8. main-service DTO（第 3 週）
 
-- [ ] 8.1 `kafka/RouteDtos.kt`：`RouteItem` 新增 `queueDelayMin: Double = 0.0`、`queueCameras: List<QueueCamera> = emptyList()`；`RouteResponse` 新增 `queueBaseline: QueueBaseline? = null`；新增 `QueueCamera`（`snapshotUrl: String? = null`）、`QueueCycle`、`QueueBaseline`（含 `polyline`、`queueCameras` 預設空清單），加 snake_case `@JsonAlias` 及 `@JsonIgnoreProperties(ignoreUnknown = true)`
-- [ ] 8.2 擴充 `src/test/kotlin/com/potato/mainservice/kafka/RouteDtosTest.kt`：`route.response` 與 `chat.response.route_payload` 的巢狀 snake_case／camelCase、舊版訊息缺欄位、離線畫面 `null` 與空週期、HTTP 序列化為 camelCase；在 `backend/main-service/` 執行 `.\gradlew.bat test`
+- [x] 8.1 `kafka/RouteDtos.kt`：`RouteItem` 新增 `queueDelayMin: Double = 0.0`、`queueCameras: List<QueueCamera> = emptyList()`；`RouteResponse` 新增 `queueBaseline: QueueBaseline? = null`；新增 `QueueCamera`（`snapshotUrl: String? = null`）、`QueueCycle`、`QueueBaseline`（含 `polyline`、`queueCameras` 預設空清單），加 snake_case `@JsonAlias` 及 `@JsonIgnoreProperties(ignoreUnknown = true)`
+- [x] 8.2 擴充 `src/test/kotlin/com/potato/mainservice/kafka/RouteDtosTest.kt`：`route.response` 與 `chat.response.route_payload` 的巢狀 snake_case／camelCase、舊版訊息缺欄位、離線畫面 `null` 與空週期、HTTP 序列化為 camelCase；在 `backend/main-service/` 執行 `.\gradlew.bat test`
 
 ## 9. 前端（第 3 週）
 
