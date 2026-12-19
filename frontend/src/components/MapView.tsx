@@ -10,6 +10,7 @@ import {
 } from 'react-leaflet'
 import L from 'leaflet'
 import { useAppStore } from '../store'
+import { routeShape } from '../lib/routeShape'
 import type { RouteItem } from '../types/api'
 
 const DEFAULT_CENTER: [number, number] = [25.0478, 121.517]
@@ -51,10 +52,9 @@ function RouteFitter() {
   const route = getSelectedRoute(currentRoute, selectedRouteIndex)
 
   useEffect(() => {
-    if (!route || route.coordinates.length === 0) return
-    const bounds = L.latLngBounds(
-      route.coordinates.map(([lat, lng]) => L.latLng(lat, lng)),
-    )
+    const shape = routeShape(route)
+    if (shape.length === 0) return
+    const bounds = L.latLngBounds(shape.map(([lat, lng]) => L.latLng(lat, lng)))
     if (bounds.isValid()) {
       map.fitBounds(bounds, { padding: [40, 40] })
     }
@@ -89,9 +89,7 @@ export default function MapView() {
   const destMarker = useAppStore((s) => s.destMarker)
 
   const route = getSelectedRoute(currentRoute, selectedRouteIndex)
-  const polylinePositions =
-    route?.coordinates.map(([lat, lng]) => [lat, lng] as [number, number]) ??
-    []
+  const polylinePositions = routeShape(route)
 
   return (
     <MapContainer

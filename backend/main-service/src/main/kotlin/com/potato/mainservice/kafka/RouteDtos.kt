@@ -28,6 +28,8 @@ data class RouteItem(
     val path: List<Int> = emptyList(),
     val edges: List<Int> = emptyList(),
     val coordinates: List<List<Double>> = emptyList(),
+    /** Full road shape ([lat, lng] in travel order); `coordinates` holds graph nodes only. */
+    val polyline: List<List<Double>> = emptyList(),
     @JsonAlias("road_names")
     val roadNames: List<String> = emptyList(),
     @JsonAlias("estimated_time_min")
@@ -38,6 +40,9 @@ data class RouteItem(
     val speedCameras: List<SpeedCamera> = emptyList(),
     @JsonAlias("parking_suggestions")
     val parkingSuggestions: List<ParkingSuggestion> = emptyList(),
+    /** Best route only: "ok", "none_nearby" or "unavailable" (no recent parking data). */
+    @JsonAlias("parking_status")
+    val parkingStatus: String? = null,
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)

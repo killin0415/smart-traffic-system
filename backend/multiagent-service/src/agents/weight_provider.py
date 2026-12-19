@@ -235,6 +235,9 @@ class TaipeiWeightProvider:
             speed = max(speed, _MIN_SPEED_KMH)
             weight_hours = edge.length_km / speed
             graph.update_weight(edge.id, weight_hours)
+        # Weights may have gone up (congestion): re-derive the A* heuristic
+        # speed bound so it is tight again (it is always kept admissible).
+        graph.recompute_speed_bound()
 
 
 # ---------- Helpers ----------

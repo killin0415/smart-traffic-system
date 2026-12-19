@@ -29,6 +29,9 @@ PARKING_API_URL = (
     f"https://data.taipei/api/v1/dataset/{PARKING_DATASET_ID}?scope=resourceAquire"
 )
 DEFAULT_REFRESH_INTERVAL_SECONDS = int(os.getenv("PARKING_REFRESH_SECONDS", "300"))
+# Readings older than this are not offered as suggestions. The feed updates
+# every few minutes; 20 min tolerates a few missed polls.
+MAX_AVAILABILITY_AGE_MINUTES = int(os.getenv("PARKING_MAX_AGE_MINUTES", "20"))
 
 
 @dataclass

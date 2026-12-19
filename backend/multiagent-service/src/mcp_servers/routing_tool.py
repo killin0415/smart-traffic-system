@@ -14,7 +14,7 @@ shape the output without going through the MCP transport.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field
@@ -47,7 +47,12 @@ class RouteItem(BaseModel):
     edges: list[int] = Field(description="Ordered list of TrafficEdge IDs along the route")
     coordinates: list[list[float]] = Field(
         default_factory=list,
-        description="Ordered list of [lat, lng] pairs aligned with `path`, for client-side polyline rendering",
+        description="Ordered list of [lat, lng] pairs aligned with `path` (graph nodes only)",
+    )
+    polyline: list[list[float]] = Field(
+        default_factory=list,
+        description="Full road shape as [lat, lng] pairs in travel order (stored edge "
+                    "geometry, curves included) — use this to draw the route",
     )
     road_names: list[str] = Field(default_factory=list, description="Deduplicated road names")
     estimated_time_min: float = Field(description="Estimated travel time in minutes (live-weighted)")
@@ -60,6 +65,11 @@ class RouteItem(BaseModel):
         default_factory=list,
         description="Parking lots within 1 km of destination with >=10 free spaces "
                     "(only attached to the best route).",
+    )
+    parking_status: Literal["ok", "none_nearby", "unavailable"] | None = Field(
+        default=None,
+        description="Best route only: 'ok' (suggestions found), 'none_nearby' (fresh "
+                    "data, no lot qualifies) or 'unavailable' (no recent parking data).",
     )
 
 

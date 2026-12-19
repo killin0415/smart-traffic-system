@@ -58,7 +58,11 @@ export default function RouteSummary() {
         </div>
         <div>
           <dt className="text-xs text-slate-500 dark:text-slate-400">建議停車場</dt>
-          <dd className="font-semibold">{route.parkingSuggestions.length} 處</dd>
+          <dd className="font-semibold">
+            {route.parkingStatus === 'unavailable'
+              ? '即時資料暫缺'
+              : `${route.parkingSuggestions.length} 處`}
+          </dd>
         </div>
       </dl>
 

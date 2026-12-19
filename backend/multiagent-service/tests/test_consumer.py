@@ -212,7 +212,7 @@ def _make_run_coro_executor(captured_result):
     return fake
 
 
-def _run_coro_immediately(coro):
+def _run_coro_immediately(coro, *_args, **_kwargs):
     """Execute a coroutine so AsyncMock.await_args is populated in handler tests."""
     loop = asyncio.new_event_loop()
     try:

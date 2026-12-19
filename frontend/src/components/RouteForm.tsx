@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react'
 import { useAppStore } from '../store'
 import { postRoute } from '../api/route'
 import AddressInput from './AddressInput'
@@ -6,33 +5,16 @@ import AddressInput from './AddressInput'
 export default function RouteForm() {
   const originMarker = useAppStore((s) => s.originMarker)
   const destMarker = useAppStore((s) => s.destMarker)
+  const originText = useAppStore((s) => s.originText)
+  const destText = useAppStore((s) => s.destText)
   const setOriginMarker = useAppStore((s) => s.setOriginMarker)
   const setDestMarker = useAppStore((s) => s.setDestMarker)
+  const setOriginText = useAppStore((s) => s.setOriginText)
+  const setDestText = useAppStore((s) => s.setDestText)
   const setCurrentRoute = useAppStore((s) => s.setCurrentRoute)
   const loading = useAppStore((s) => s.loading)
   const setLoading = useAppStore((s) => s.setLoading)
   const showError = useAppStore((s) => s.showError)
-
-  const [originText, setOriginText] = useState('')
-  const [destText, setDestText] = useState('')
-
-  useEffect(() => {
-    if (!originMarker) return
-    setOriginText((prev) =>
-      prev.trim().length > 0
-        ? prev
-        : `${originMarker[0].toFixed(5)}, ${originMarker[1].toFixed(5)}`,
-    )
-  }, [originMarker])
-
-  useEffect(() => {
-    if (!destMarker) return
-    setDestText((prev) =>
-      prev.trim().length > 0
-        ? prev
-        : `${destMarker[0].toFixed(5)}, ${destMarker[1].toFixed(5)}`,
-    )
-  }, [destMarker])
 
   const canSubmit = originMarker !== null && destMarker !== null && !loading
   const canClear =
@@ -44,21 +26,29 @@ export default function RouteForm() {
 
   function handleClear() {
     setCurrentRoute(null)
-    setOriginText('')
-    setDestText('')
   }
 
   async function handleSubmit() {
     if (!originMarker || !destMarker) return
+    // The exact endpoints this request is for. If either changes before the
+    // response lands (new map pick, edit, clear), the response is stale and
+    // must not touch the map or the markers.
+    const sentOrigin = originMarker
+    const sentDest = destMarker
+    const isCurrent = () => {
+      const s = useAppStore.getState()
+      return s.originMarker === sentOrigin && s.destMarker === sentDest
+    }
     setLoading(true)
     try {
       const res = await postRoute({
-        originLat: originMarker[0],
-        originLng: originMarker[1],
-        destLat: destMarker[0],
-        destLng: destMarker[1],
+        originLat: sentOrigin[0],
+        originLng: sentOrigin[1],
+        destLat: sentDest[0],
+        destLng: sentDest[1],
         topK: 3,
       })
+      if (!isCurrent()) return
       if (!res.routes || res.routes.length === 0) {
         showError(res.error ?? '找不到可行路線')
         return
@@ -75,21 +65,21 @@ export default function RouteForm() {
     <section className="space-y-3">
       <AddressInput
         label="起點"
-        placeholder="搜尋地址或在地圖上點選"
+        placeholder="輸入地址後按 Enter，或在地圖上點選"
         focusKey="origin"
         value={originMarker}
         text={originText}
         onTextChange={setOriginText}
-        onSelect={({ lat, lng }) => setOriginMarker([lat, lng])}
+        onSelect={({ lat, lng, displayName }) => setOriginMarker([lat, lng], displayName)}
       />
       <AddressInput
         label="終點"
-        placeholder="搜尋地址或在地圖上點選"
+        placeholder="輸入地址後按 Enter，或在地圖上點選"
         focusKey="dest"
         value={destMarker}
         text={destText}
         onTextChange={setDestText}
-        onSelect={({ lat, lng }) => setDestMarker([lat, lng])}
+        onSelect={({ lat, lng, displayName }) => setDestMarker([lat, lng], displayName)}
       />
       <div className="flex gap-2">
         <button

@@ -19,12 +19,17 @@ export interface ParkingSuggestion {
 export interface RouteItem {
   path: number[]
   edges: number[]
+  /** Graph nodes along `path`, as [lat, lng]. */
   coordinates: [number, number][]
+  /** Full road shape in travel order, as [lat, lng] — draw this. */
+  polyline?: [number, number][]
   roadNames: string[]
   estimatedTimeMin: number
   distanceKm: number
   speedCameras: SpeedCamera[]
   parkingSuggestions: ParkingSuggestion[]
+  /** Best route only. `unavailable` = no recent parking data (not "no space"). */
+  parkingStatus?: 'ok' | 'none_nearby' | 'unavailable' | null
 }
 
 export interface RouteResponse {

@@ -96,6 +96,23 @@ PLAN_ROUTE_TOOL = {
 }
 
 
+_ROUTE_SUMMARY_KEYS = ("road_names", "estimated_time_min", "distance_km")
+
+
+def _summarise_route_result(result: dict[str, Any]) -> dict[str, Any]:
+    """What the model needs to describe the routes. Node/edge ids and the
+    coordinate/polyline arrays are dropped: they can run to thousands of
+    numbers per route and would only inflate token usage. The full payload
+    still reaches the client via `route_payload`."""
+    routes = []
+    for r in result.get("routes") or []:
+        item = {k: r.get(k) for k in _ROUTE_SUMMARY_KEYS if k in r}
+        item["speed_camera_count"] = len(r.get("speed_cameras") or [])
+        item["parking_suggestion_count"] = len(r.get("parking_suggestions") or [])
+        routes.append(item)
+    return {"routes": routes, "error": result.get("error")}
+
+
 class ChatAgent:
     """DeepSeek-backed chat agent with optional routing tool-calling."""
 
@@ -149,7 +166,7 @@ class ChatAgent:
                     len((captured["payload"].get("routes") or [])),
                 )
             captured["payload"] = result
-        return json.dumps(result, ensure_ascii=False)
+        return json.dumps(_summarise_route_result(result), ensure_ascii=False)
 
     def _should_append_reply(self, reply: str) -> bool:
         return bool(reply) and reply not in PLACEHOLDER_REPLIES

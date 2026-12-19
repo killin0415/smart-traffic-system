@@ -14,7 +14,7 @@ from src.kafka.consumer import handle_geocode_request, TOPIC_HANDLERS
 def _run_async_returning(value):
     """side_effect factory: closes the coroutine, returns `value`."""
 
-    def _side_effect(coro):
+    def _side_effect(coro, *_args, **_kwargs):
         coro.close()
         return value
 
@@ -22,7 +22,7 @@ def _run_async_returning(value):
 
 
 def _run_async_raising(exc):
-    def _side_effect(coro):
+    def _side_effect(coro, *_args, **_kwargs):
         coro.close()
         raise exc
 
@@ -120,7 +120,7 @@ class TestHandleGeocodeRequest:
         # `_run_async(geocode_location(...))` — patching it lets us inspect
         # the call args directly, then close the dummy coroutine cleanly.
         mock_geocode_location.return_value = MagicMock(name="dummy_coroutine")
-        mock_run_async.side_effect = lambda _coro: []
+        mock_run_async.side_effect = lambda _coro, *_a, **_kw: []
 
         handle_geocode_request("corr-5", {"correlation_id": "corr-5", "query": "台北車站"})
 
@@ -136,7 +136,7 @@ class TestHandleGeocodeRequest:
         self, mock_publish, mock_run_async, mock_geocode_location,
     ):
         mock_geocode_location.return_value = MagicMock(name="dummy_coroutine")
-        mock_run_async.side_effect = lambda _coro: []
+        mock_run_async.side_effect = lambda _coro, *_a, **_kw: []
 
         handle_geocode_request(
             "corr-6",
@@ -157,7 +157,7 @@ class TestHandleGeocodeRequest:
         self, mock_publish, mock_run_async, mock_geocode_location,
     ):
         mock_geocode_location.return_value = MagicMock(name="dummy_coroutine")
-        mock_run_async.side_effect = lambda _coro: []
+        mock_run_async.side_effect = lambda _coro, *_a, **_kw: []
 
         handle_geocode_request(
             "corr-7",

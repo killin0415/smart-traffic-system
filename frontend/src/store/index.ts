@@ -11,15 +11,34 @@ export interface ChatMessage {
 export type FocusedInput = 'origin' | 'dest' | null
 export type Theme = 'light' | 'dark'
 
+export interface SetRouteOptions {
+  /**
+   * Move the origin/dest markers to the route's first/last point. Only for
+   * routes the user did not pin themselves (chat-driven); a form-driven route
+   * keeps the user's own points so a snapped node never replaces them.
+   */
+  anchorMarkers?: boolean
+}
+
+/**
+ * Each endpoint is a (text, marker) pair that always changes together:
+ * picking on the map or choosing a search result sets both; typing replaces
+ * the text and drops the marker until a new point is chosen, so the form can
+ * never submit coordinates that no longer match what the field shows.
+ */
 interface RouteSlice {
   currentRoute: RouteResponse | null
   selectedRouteIndex: number
   originMarker: [number, number] | null
   destMarker: [number, number] | null
-  setCurrentRoute(route: RouteResponse | null): void
+  originText: string
+  destText: string
+  setCurrentRoute(route: RouteResponse | null, options?: SetRouteOptions): void
   setSelectedRouteIndex(index: number): void
-  setOriginMarker(marker: [number, number] | null): void
-  setDestMarker(marker: [number, number] | null): void
+  setOriginMarker(marker: [number, number] | null, label?: string): void
+  setDestMarker(marker: [number, number] | null, label?: string): void
+  setOriginText(text: string): void
+  setDestText(text: string): void
 }
 
 interface ChatSlice {
@@ -43,6 +62,10 @@ interface UiSlice {
 }
 
 export type AppState = RouteSlice & ChatSlice & UiSlice
+
+export function formatPoint(point: [number, number]): string {
+  return `${point[0].toFixed(5)}, ${point[1].toFixed(5)}`
+}
 
 const STORAGE_KEY_SESSION = 'sid'
 const STORAGE_KEY_THEME = 'theme'
@@ -85,29 +108,33 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedRouteIndex: 0,
   originMarker: null,
   destMarker: null,
-  setCurrentRoute(route) {
+  originText: '',
+  destText: '',
+  setCurrentRoute(route, options = {}) {
     if (route === null) {
       set({
         currentRoute: null,
         selectedRouteIndex: 0,
         originMarker: null,
         destMarker: null,
+        originText: '',
+        destText: '',
       })
       return
     }
-    // Anchor origin/dest markers to the actual route endpoints (the snapped
-    // start/end nodes), so chat-driven routes show markers and form-driven
-    // routes reflect snap-to-graph adjustments.
     const firstRoute = route.routes[0]
     const coords = firstRoute?.coordinates ?? []
-    if (coords.length >= 2) {
-      const first = coords[0]
-      const last = coords[coords.length - 1]
+    if (options.anchorMarkers && coords.length >= 2) {
+      const first: [number, number] = [coords[0][0], coords[0][1]]
+      const lastPoint = coords[coords.length - 1]
+      const last: [number, number] = [lastPoint[0], lastPoint[1]]
       set({
         currentRoute: route,
         selectedRouteIndex: 0,
-        originMarker: [first[0], first[1]],
-        destMarker: [last[0], last[1]],
+        originMarker: first,
+        destMarker: last,
+        originText: formatPoint(first),
+        destText: formatPoint(last),
       })
       return
     }
@@ -116,18 +143,34 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSelectedRouteIndex(index) {
     set({ selectedRouteIndex: index })
   },
-  setOriginMarker(marker) {
+  setOriginMarker(marker, label) {
+    set({
+      originMarker: marker,
+      originText: marker ? (label ?? formatPoint(marker)) : '',
+      currentRoute: null,
+      selectedRouteIndex: 0,
+    })
+  },
+  setDestMarker(marker, label) {
+    set({
+      destMarker: marker,
+      destText: marker ? (label ?? formatPoint(marker)) : '',
+      currentRoute: null,
+      selectedRouteIndex: 0,
+    })
+  },
+  setOriginText(text) {
     set((state) =>
-      state.currentRoute
-        ? { originMarker: marker, currentRoute: null, selectedRouteIndex: 0 }
-        : { originMarker: marker },
+      text === state.originText
+        ? {}
+        : { originText: text, originMarker: null, currentRoute: null, selectedRouteIndex: 0 },
     )
   },
-  setDestMarker(marker) {
+  setDestText(text) {
     set((state) =>
-      state.currentRoute
-        ? { destMarker: marker, currentRoute: null, selectedRouteIndex: 0 }
-        : { destMarker: marker },
+      text === state.destText
+        ? {}
+        : { destText: text, destMarker: null, currentRoute: null, selectedRouteIndex: 0 },
     )
   },
 
