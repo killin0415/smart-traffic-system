@@ -129,9 +129,13 @@ flowchart LR
    cycle and one final `offline` on shutdown, replacement, or failure. These
    are not requests: the consumer validates the key, UTC time and payload,
    then applies updates on the same event loop as A* and VD weight refresh.
-3. Two consecutive uncleared cycles enable the delay. For each matched
-   inbound edge, add the largest active measured period (scaled by
-   `QUEUE_PENALTY_CYCLES`, default 1) to its VD base *once*. Equal delays use
+3. Clearance and traffic level are separate. The latest queue at green
+   onset sets the cost: at least eight vehicles or two consecutive uncleared
+   cycles is heavy (one period); zero or one vehicle with no residual and
+   a cleared classification is light (zero); otherwise moderate (a quarter
+   period). Without a measured period, use `QUEUE_DEFAULT_CYCLE_S` (120).
+   For each matched inbound edge, add the largest candidate delay (scaled
+   by `QUEUE_PENALTY_CYCLES`, default 1) to its VD base *once*. Equal delays use
    the smallest camera ID. Offline removes only that camera immediately;
    the 30-second sweep expires active observations older than `QUEUE_STALE_S`
    (default 300). Duplicate and older events cannot revive a retired delay.
@@ -139,7 +143,11 @@ flowchart LR
    before recording their timestamp, so clock errors cannot block later stops.
 4. Before any database await, routing freezes the evidence, computes the
    selected routes and searches again with base weights to identify an
-   affected original route. Both ETAs include interior signal stops.
+   affected original route. Both ETAs include interior signal stops
+   (20 seconds each by default, excluding origin and destination). Each
+   alternative's `timeBreakdown` shows driving, signal count and wait, and
+   CCTV seconds from the same search. The map uses `trafficLevel` when
+   available and falls back to the clearance state on older responses.
    `queueDelayMin` is already part of the ETA; `queueBaseline` is a comparison,
    not another surcharge. Only a raw cost difference above one second sets
    `rerouted`. The same payload is available through chat; the LLM sees only
