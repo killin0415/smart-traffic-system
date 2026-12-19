@@ -1,4 +1,8 @@
-## ADDED Requirements
+## Purpose
+
+定義 TimescaleDB 的健康檢查流程，以及 main-service 和 multiagent-service 的資料庫連線設定。首次啟動時的初始化範圍包括啟用 TimescaleDB 擴充功能，建立路網、測速照相機與路況歷史資料表。
+
+## Requirements
 
 ### Requirement: TimescaleDB Docker 服務設定 health check
 Docker Compose 中的 timescaledb 服務 SHALL 定義 health check，確保 PostgreSQL 完全就緒後才允許依賴服務啟動。

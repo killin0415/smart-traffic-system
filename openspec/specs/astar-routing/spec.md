@@ -1,4 +1,8 @@
-## ADDED Requirements
+## Purpose
+
+定義 multiagent-service 如何載入路網、將起訖座標對應到路網節點，並以 A* 演算法根據路段的動態權重搜尋最佳路線與替代路線。規劃結果包含各路線的預估車程、距離及沿途測速照相機資訊。
+
+## Requirements
 
 ### Requirement: In-memory 路網圖載入
 multiagent-service 啟動時 SHALL 從 DB 載入所有 TrafficNode 與 TrafficEdge，建構 in-memory adjacency dict。

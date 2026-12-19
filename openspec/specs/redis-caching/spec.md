@@ -1,4 +1,8 @@
-## ADDED Requirements
+## Purpose
+
+定義 Docker Compose 中 Redis 的健康檢查與資料持久化方式，以及 main-service 和 multiagent-service 各自的 Redis 連線設定。
+
+## Requirements
 
 ### Requirement: Redis Docker 服務設定 health check 與持久化
 Docker Compose 中的 redis 服務 SHALL 定義 health check 並掛載 volume 持久化資料。

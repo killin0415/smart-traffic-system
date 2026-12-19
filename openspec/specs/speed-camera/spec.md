@@ -1,4 +1,8 @@
-## ADDED Requirements
+## Purpose
+
+定義測速照相機的資料模型與政府開放資料的匯入流程。系統將每支相機對應到最近的路段，讓路徑規劃服務能依路段查詢沿途的測速照相機。
+
+## Requirements
 
 ### Requirement: SpeedCamera 資料模型
 系統 SHALL 定義 `speed_camera` 資料表儲存測速照相機資訊。
