@@ -29,6 +29,9 @@ export interface SetRouteOptions {
 interface RouteSlice {
   /** A newer route choice or edit invalidates in-flight responses, even after undo. */
   routeRevision: number
+  loading: boolean
+  beginRouteRequest(): number
+  finishRouteRequest(): void
   currentRoute: RouteResponse | null
   selectedRouteIndex: number
   selectedQueueCameraId: string | null
@@ -53,11 +56,9 @@ interface ChatSlice {
 }
 
 interface UiSlice {
-  loading: boolean
   errorToast: string | null
   theme: Theme
   focusedInput: FocusedInput
-  setLoading(loading: boolean): void
   showError(message: string): void
   clearError(): void
   setTheme(theme: Theme): void
@@ -122,6 +123,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   destMarker: null,
   originText: '',
   destText: '',
+  loading: false,
+  beginRouteRequest() {
+    // Supersede older chat results even if this request fails or finds no route.
+    const routeRevision = get().routeRevision + 1
+    set({ routeRevision, loading: true, selectedQueueCameraId: null })
+    return routeRevision
+  },
+  finishRouteRequest() {
+    set({ loading: false })
+  },
   setCurrentRoute(route, options = {}) {
     const reset = clearedRoute(get())
     if (route === null) {
@@ -204,13 +215,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ messages: [], sessionId: nextSessionId })
   },
 
-  loading: false,
   errorToast: null,
   theme: initialTheme(),
   focusedInput: 'origin',
-  setLoading(loading) {
-    set({ loading })
-  },
   showError(message) {
     set({ errorToast: message })
   },

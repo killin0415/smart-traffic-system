@@ -13,6 +13,7 @@ beforeEach(() => {
 const changes: [string, (s: AppState) => void][] = [
   ['clear', (s) => s.setCurrentRoute(null)],
   ['new route', (s) => s.setCurrentRoute(result)],
+  ['start request', (s) => s.beginRouteRequest()],
   ['chat', (s) => s.setCurrentRoute(result, { anchorMarkers: true })],
   ['switch alternative', (s) => s.setSelectedRouteIndex(1)],
   ['origin', (s) => s.setOriginMarker([25, 121])],

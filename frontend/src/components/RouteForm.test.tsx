@@ -192,13 +192,31 @@ describe('chat input (#21)', () => {
     expect(useAppStore.getState().originMarker).toEqual([25.01, 121.52])
   })
 
+  it.each(['empty', 'rejected'])('a newer %s route request still supersedes chat', async (outcome) => {
+    const previous = { routes: [route([])] }
+    useAppStore.getState().setCurrentRoute(previous)
+    useAppStore.getState().setSelectedQueueCameraId('A')
+    const reply = send()
+    if (outcome === 'empty') vi.mocked(postRoute).mockResolvedValueOnce({ routes: [] })
+    else vi.mocked(postRoute).mockRejectedValueOnce(new Error('offline'))
+    render(<RouteForm />)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '規劃路線' }))
+    })
+    expect(useAppStore.getState().loading).toBe(false)
+    await reply()
+    expect(useAppStore.getState().currentRoute).toBe(previous)
+    expect(useAppStore.getState().selectedQueueCameraId).toBeNull()
+    expect(useAppStore.getState().originMarker).toEqual([25.05, 121.51])
+  })
+
   it.each([
     ['clearing', () => useAppStore.getState().setCurrentRoute(null)],
     ['picking', () => useAppStore.getState().setDestMarker([25.08, 121.55])],
     ['editing', () => useAppStore.getState().setOriginText('忠孝東路')],
     ['switching', () => useAppStore.getState().setSelectedRouteIndex(1)],
     ['new result', () => useAppStore.getState().setCurrentRoute({ routes: [route([])] })],
-    ['new form request', () => useAppStore.getState().setLoading(true)],
+    ['new form request', () => { useAppStore.getState().beginRouteRequest() }],
   ] as const)('after %s, a late chat reply cannot restore old CCTV layers', async (_, change) => {
     const reply = send()
     act(change)

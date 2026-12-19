@@ -13,7 +13,8 @@ export default function RouteForm() {
   const setDestText = useAppStore((s) => s.setDestText)
   const setCurrentRoute = useAppStore((s) => s.setCurrentRoute)
   const loading = useAppStore((s) => s.loading)
-  const setLoading = useAppStore((s) => s.setLoading)
+  const beginRouteRequest = useAppStore((s) => s.beginRouteRequest)
+  const finishRouteRequest = useAppStore((s) => s.finishRouteRequest)
   const showError = useAppStore((s) => s.showError)
 
   const canSubmit = originMarker !== null && destMarker !== null && !loading
@@ -30,9 +31,7 @@ export default function RouteForm() {
 
   async function handleSubmit() {
     if (!originMarker || !destMarker) return
-    // Also discard a response if the user selected a different route in the meantime.
-    const sentRevision = useAppStore.getState().routeRevision
-    setLoading(true)
+    const sentRevision = beginRouteRequest()
     try {
       const res = await postRoute({
         originLat: originMarker[0],
@@ -50,7 +49,7 @@ export default function RouteForm() {
     } catch {
       // client.ts already showed an error toast
     } finally {
-      setLoading(false)
+      finishRouteRequest()
     }
   }
 
