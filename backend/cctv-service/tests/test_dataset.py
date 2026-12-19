@@ -46,6 +46,27 @@ def test_duplicate_or_overlapping_label(tmp_path, camera, other):
         load_playlist(camera, [sid], tmp_path, labels(tmp_path, [row(), other]))
 
 
+@pytest.mark.parametrize("line", [0, 1])
+def test_duplicate_header_or_extra_value_cannot_silently_reassign_labels(
+    tmp_path, camera, line
+):
+    sid = make_clip(tmp_path)
+    path = labels(tmp_path, [row()])
+    data = path.read_text(encoding="utf-8").splitlines()
+    if line == 0:
+        data[0] += ",uncleared"
+    data[1] += ",0"
+    path.write_text("\n".join(data), encoding="utf-8")
+    with pytest.raises(ValueError, match=rf"(row |:){line + 1}.*columns"):
+        load_playlist(camera, [sid], tmp_path, path)
+
+
+def test_sidecar_local_timestamp_keeps_subseconds(tmp_path, camera):
+    sid = make_clip(tmp_path, started_at="2026-11-01T08:00:00.234567+08:00")
+    (clip,) = load_playlist(camera, [sid], tmp_path, labels(tmp_path, [row()]))
+    assert clip.started_at.microsecond == 234567
+
+
 @pytest.mark.parametrize(
     "meta",
     [
@@ -53,6 +74,7 @@ def test_duplicate_or_overlapping_label(tmp_path, camera, other):
         {"ccd_id": "002"},
         {"session_id": "bad"},
         {"started_at": "2026-01-01T00:00:00"},
+        {"started_at": "2026-11-01T09:00:00+08:00"},
         {"fps": True},
         {"width": -1},
         {"cycle_length_s": 0},

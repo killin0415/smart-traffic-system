@@ -99,7 +99,9 @@ def _read_rows(path, only=None):
     groups = defaultdict(list)
     with path.open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
-        if not reader.fieldnames or set(reader.fieldnames) != set(
+        # DictReader silently overwrites duplicate column names.
+        columns = reader.fieldnames or []
+        if len(columns) != len(Label.__annotations__) or set(columns) != set(
             Label.__annotations__
         ):
             raise ValueError(f"{path}:1: invalid label columns")
@@ -108,6 +110,8 @@ def _read_rows(path, only=None):
             if only is not None and key not in only:
                 continue
             try:
+                if None in row or None in row.values():
+                    raise ValueError("wrong number of label columns")
                 label = _label(row)
             except (ValueError, TypeError) as exc:
                 raise ValueError(f"{key[1]} row {number}: {exc}") from exc
@@ -124,6 +128,8 @@ def _clip(camera, sid, root, rows):
         started_at = datetime.fromisoformat(meta.started_at)
         if started_at.utcoffset() is None:
             raise ValueError("started_at needs a timezone")
+        if started_at.strftime("%Y%m%dT%H%M%S") != sid:
+            raise ValueError("started_at local time does not match session_id")
         if (meta.session_id, meta.camera_id, meta.ccd_id) != (
             sid,
             camera.camera_id,

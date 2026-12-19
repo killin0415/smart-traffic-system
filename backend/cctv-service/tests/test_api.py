@@ -73,7 +73,7 @@ def test_unknown_and_idle_endpoints(api):
     assert not sink.events
 
 
-def test_replay_snapshot_reject_bad_switch_stop_and_old_snapshot(api, camera):
+def test_replay_snapshot_reject_bad_switch_stop_and_old_snapshot(api, camera, tmp_path):
     client, sink, replay, _, worker = api
     first = Source(segment(camera))
     second = Source(segment(camera, 90))
@@ -104,6 +104,11 @@ def test_replay_snapshot_reject_bad_switch_stop_and_old_snapshot(api, camera):
     for n, code in [(180, 409), (270, 404)]:
         response = switch([session(n)])
         assert response.status_code == code and session(n) in response.text
+    make_clip(tmp_path, 90, started_at="2026-11-01T09:01:30+08:00")
+    mismatch = switch([session(90)])
+    assert mismatch.status_code == 409 and session(90) in mismatch.text
+    assert "started_at" in mismatch.text and not first.closed.is_set()
+    make_clip(tmp_path, 90)
     assert still(stamp).content == decision.content and len(sink.events) == 1
     assert switch([session(90)]).status_code == 200
     assert first.closed.is_set()

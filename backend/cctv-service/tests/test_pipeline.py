@@ -246,3 +246,48 @@ def test_only_one_live_request_wins(harness):
     with pytest.raises(Conflict):
         worker.replay([session()])
     assert not sink.events
+
+
+@pytest.mark.parametrize(
+    "case", ["segment_ended", "frame_timeout", "stream_open_failed"]
+)
+def test_source_conclusion_precedes_stop_even_during_decoder_cleanup(harness, case):
+    from src.capture import SegmentComplete, VideoInfo
+    from src.sources import LiveSegmentSource
+    from src.taipei_player import FrameTimeout, StreamOpenFailed
+
+    worker, sink, _, live, _ = harness
+    cleaning, release = threading.Event(), threading.Event()
+
+    class SlowClose:
+        info = VideoInfo(5, 80, 64, 0)
+
+        def __enter__(self):
+            return self
+
+        def read(self, deadline):
+            if deadline is None:
+                return np.zeros((64, 80, 3), dtype=np.uint8), 0.0
+            raise {
+                "segment_ended": SegmentComplete,
+                "frame_timeout": FrameTimeout,
+                "stream_open_failed": StreamOpenFailed,
+            }[case]()
+
+        def __exit__(self, *args):
+            cleaning.set()
+            assert release.wait(4)
+
+    live.return_value = LiveSegmentSource("001", 3, reader=lambda *a, **kw: SlowClose())
+    worker.live(3)
+    assert cleaning.wait(2)
+    stopper = threading.Thread(target=worker.stop)
+    stopper.start()
+    try:
+        assert worker.current.cancel.wait(2)
+        assert stopper.is_alive()
+    finally:
+        release.set()
+        stopper.join(2)
+    assert [e["reason"] for e in sink.events] == [case]
+    assert worker.status()["last_reason"] == case

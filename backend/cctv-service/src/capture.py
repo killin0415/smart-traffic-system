@@ -8,7 +8,9 @@ when FFmpeg is stuck in open/read. No decoder outlives the source.
 import logging
 import math
 import multiprocessing
+import threading
 import time
+from contextlib import contextmanager
 from typing import NamedTuple
 
 from src.config import positive_env
@@ -30,6 +32,39 @@ class VideoInfo(NamedTuple):
 
 class SegmentComplete(Exception):
     """The requested monotonic deadline, not a decoder error, ended live capture."""
+
+
+class SourceControl(threading.Event):
+    """The first terminal cause wins, independently of how long teardown takes."""
+
+    def __init__(self):
+        super().__init__()
+        self._reason = None
+        self._guard = threading.Lock()
+
+    def claim(self, reason: str) -> str:
+        with self._guard:
+            if self._reason is None:
+                self._reason = reason
+            return self._reason
+
+
+@contextmanager
+def record_outcome(stop, on_success=None):
+    """Leave this scope *before* closing the reader, including on open failure.
+
+    Recording and offline tools use a plain Event: only a service worker has
+    a competing stop command and a final Kafka reason to arbitrate.
+    """
+    try:
+        yield
+    except SourceError as exc:
+        if isinstance(stop, SourceControl):
+            stop.claim(exc.reason)
+        raise
+    else:
+        if on_success and isinstance(stop, SourceControl):
+            stop.claim(on_success)
 
 
 def _decode(conn, target, live):
@@ -128,13 +163,13 @@ class BoundedReader:
         self.process.start()
         self.child.close()
         try:
-            if self.live:
-                # The player has its own bounded HTTP deadlines and poll count.
-                # A hard bound here also covers stalled DNS and trickling bodies.
-                self._receive(self.clock() + 120, StreamOpenFailed)
-            _, self.info = self._receive(
-                self.clock() + self.open_timeout, StreamOpenFailed
-            )
+            with record_outcome(self.stop):
+                if self.live:
+                    # Bound the entire player handshake, including DNS and trickling bodies.
+                    self._receive(self.clock() + 120, StreamOpenFailed)
+                _, self.info = self._receive(
+                    self.clock() + self.open_timeout, StreamOpenFailed
+                )
             self.last_frame = self.clock()
             return self
         except BaseException:

@@ -189,3 +189,115 @@ def test_live_time_and_explicit_end_only(finish):
         assert list(stream) == []
         assert source.completed is isinstance(finish, SegmentComplete)
     assert reader.closed
+
+
+@pytest.mark.parametrize("pts_kind", ["stream-clock", "missing", "repeated", "partial"])
+def test_live_paces_hls_bursts_before_sampling_on_wall_time(pts_kind):
+    from src.detector import FrameSampler
+
+    clock = Clock()
+
+    def packets():
+        for i in range(300):
+            # Two seconds of packets arrive together, e.g. after an HLS segment fetch.
+            clock.t = max(clock.t, 2 * (i // 60))
+            pts = {
+                "stream-clock": 7200 + i / 30,
+                "missing": float("nan"),
+                "repeated": 0.0,
+                "partial": 7200 + (i // 2 * 2) / 30,
+            }[pts_kind]
+            yield i, pts
+        yield SegmentComplete()
+
+    reader = Reader(packets())
+    source = LiveSegmentSource(
+        "001",
+        10,
+        reader=lambda *a, **kw: reader,
+        clock=clock,
+        wall=clock.wall,
+        wait=clock.wait,
+    )
+    frames = list(source.frames(threading.Event()))
+    assert len(frames) == 300
+    assert all(f.wall_time == f.media_time for f in frames)
+    assert frames[-1].elapsed_s == pytest.approx(299 / 30)
+    sampler = FrameSampler(5)
+    sampled = [f.bgr for f in frames if sampler.take(f.elapsed_s)]
+    assert sampled == list(range(0, 300, 6))
+
+
+@pytest.mark.parametrize("stop_first", [False, True])
+def test_pacing_a_decoded_frame_yields_to_deadline_or_stop(stop_first):
+    clock = Clock()
+    stop = threading.Event()
+    reader = Reader([(1, 20.0), (2, 22.0), None])
+
+    def wait(seconds):
+        if stop_first:
+            stop.set()
+            return True
+        return clock.wait(seconds)
+
+    source = LiveSegmentSource(
+        "001",
+        1,
+        reader=lambda *a, **kw: reader,
+        clock=clock,
+        wall=clock.wall,
+        wait=wait,
+    )
+    frames = source.frames(stop)
+    assert next(frames).bgr == 1
+    if stop_first:
+        with pytest.raises(Stopped):
+            next(frames)
+        assert not source.completed
+    else:
+        assert list(frames) == [] and source.completed
+        assert clock.t == 1
+    assert reader.closed
+
+
+def test_preflight_rejects_one_frame_short_instead_of_completing_a_missing_green(
+    tmp_path, camera
+):
+    sid = make_clip(tmp_path, seconds=3.8, fps=5, duration_s=4)
+    path = labels(tmp_path, [row(green_end_s=4)])
+    with pytest.raises(ValueError, match=sid):
+        preflight(camera, [sid], tmp_path, path)
+    clips = load_playlist(camera, [sid], tmp_path, path)
+    with pytest.raises(StreamOpenFailed, match=sid):
+        list(ReplaySource(clips).frames(threading.Event(), once=True, realtime=False))
+
+
+def test_corrupt_final_pts_does_not_extend_last_frame_to_missing_green(
+    tmp_path, camera
+):
+    sid = make_clip(tmp_path, seconds=4)
+    path = labels(tmp_path, [row(green_end_s=4)])
+    clips = load_playlist(camera, [sid], tmp_path, path)
+    reader = Reader([(i, i / 10) for i in range(20)], fps=5, count=20)
+    source = ReplaySource(clips, reader=lambda *a: reader)
+    with pytest.raises(StreamOpenFailed, match="incomplete green"):
+        list(source.frames(threading.Event(), once=True, realtime=False))
+    assert reader.closed
+
+
+def test_live_timestamp_jump_does_not_stall_capture():
+    clock = Clock()
+    reader = Reader(
+        [(i, pts) for i, pts in enumerate([0, 10000, 10000.2, 10000.4])] + [None], fps=5
+    )
+    source = LiveSegmentSource(
+        "001",
+        30,
+        reader=lambda *a, **kw: reader,
+        clock=clock,
+        wall=clock.wall,
+        wait=clock.wait,
+    )
+    frames = list(source.frames(threading.Event()))
+    assert [f.elapsed_s for f in frames] == pytest.approx([0, 0.2, 0.4, 0.6])
+    assert reader.closed

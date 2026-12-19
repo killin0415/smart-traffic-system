@@ -32,6 +32,7 @@ uv run python scripts/record_cctv_clip.py --camera-id <CCTVID> --ccd-id <播放�
 內容、以非零代碼退出並標記 `truncated` 和 `reason`。錄影存在
 `CCTV_CLIPS_DIR/<camera_id>/<YYYYMMDDTHHMMSS>.mp4`（預設目錄
 `../../data/cctv/clips`）和同名 JSON，時間以首幀的當地時間為準。
+檔名必須和 sidecar 的 `session_id` 及 `started_at` 當地日期時間（精確到秒）一致。
 不要將不同相機錄到同一個 session ID，也不要在公開 Demo 播放原片。
 
 1. 比對 VD 車速與流量，找能看清停止線、車道和號誌的固定角度鏡頭。

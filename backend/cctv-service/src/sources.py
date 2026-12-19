@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 import numpy as np
 
-from src.capture import BoundedReader, SegmentComplete
+from src.capture import BoundedReader, SegmentComplete, record_outcome
 from src.config import LABELS, duration
 from src.dataset import Clip, load_playlist
 from src.taipei_player import SourceError, Stopped, StreamOpenFailed
@@ -31,12 +31,23 @@ class Frame:
     last: bool = False
 
 
+def _encoder_drift(clip):
+    # OpenCV's MP4 writer rounds FPS to the nearest 0.001 Hz.
+    return 0.0005 * clip.duration_s + 1e-6  # in frames, not seconds
+
+
 def _check_info(clip, info):
     if (
         info.count <= 0
         or not math.isclose(clip.fps, info.fps, rel_tol=0.001)
         or (info.width, info.height) != (clip.width, clip.height)
-        or abs(info.count / info.fps - clip.duration_s) > 1 / info.fps + 1e-6
+        # The recorder rounds the requested frame count, never a whole frame.
+        or abs(info.count - clip.duration_s * info.fps) > 0.5 + _encoder_drift(clip)
+        or (
+            clip.labels
+            and clip.labels[-1].green_end_s * info.fps
+            > info.count + _encoder_drift(clip)
+        )
     ):
         raise StreamOpenFailed(f"{clip.session_id}: video/sidecar metadata mismatch")
 
@@ -80,7 +91,7 @@ class ReplaySource:
         base = None
         while not stop.is_set():
             for clip in self.clips:
-                with self.reader(clip.path, stop) as reader:
+                with self.reader(clip.path, stop) as reader, record_outcome(stop):
                     _check_info(clip, reader.info)
                     if base is None:
                         base = self.clock()
@@ -98,6 +109,13 @@ class ReplaySource:
                             raise StreamOpenFailed(
                                 f"{clip.session_id}: invalid timestamp"
                             )
+                        last = i + 1 == reader.info.count
+                        if last and clip.labels:
+                            until = pts + (1 + _encoder_drift(clip)) / reader.info.fps
+                            if clip.labels[-1].green_end_s > until:
+                                raise StreamOpenFailed(
+                                    f"{clip.session_id}: incomplete green"
+                                )
                         previous = pts
                         if realtime and wait(max(0, base + pts - self.clock())):
                             raise Stopped()
@@ -110,7 +128,7 @@ class ReplaySource:
                             clip,
                             loop,
                             i == 0,
-                            i + 1 == reader.info.count,
+                            last,
                         )
                 base += clip.duration_s
                 if realtime and wait(max(0, base - self.clock())):
@@ -129,18 +147,26 @@ class LiveSegmentSource:
         reader=BoundedReader,
         clock=time.monotonic,
         wall=utcnow,
+        wait=None,
     ):
         self.duration_s = duration(duration_s)
         self.ccd_id = ccd_id
         self.reader = reader
         self.clock = clock
         self.wall = wall
+        self.wait = wait
         self.completed = False
 
     def frames(self, stop):
         start = None
         deadline = None
-        with self.reader(self.ccd_id, stop, live=True) as reader:
+        wait = self.wait or stop.wait
+        origin_pts = None
+        offset = 0.0
+        with (
+            self.reader(self.ccd_id, stop, live=True) as reader,
+            record_outcome(stop, on_success="segment_ended"),
+        ):
             while True:
                 try:
                     decoded = reader.read(deadline)
@@ -149,11 +175,40 @@ class LiveSegmentSource:
                     return
                 if decoded is None:  # Only for an explicitly verified natural end.
                     return
-                bgr, _ = decoded
+                bgr, pts = decoded
                 now = self.clock()
                 first = start is None
+                valid_pts = pts is not None and math.isfinite(pts)
                 if first:
                     start = now
                     deadline = start + self.duration_s
+                    if valid_pts:
+                        origin_pts = pts
+                else:
+                    # HLS hands the decoder many frames at once. Pace presentation
+                    # before wall-time sampling, or a whole segment can collapse
+                    # into one observation. The stream's PTS needn't start at zero.
+                    # Use a fixed origin so repeated/missing PTS don't add a
+                    # second frame interval when timestamps resume. Re-anchor
+                    # discontinuities too large for a continuous live stream.
+                    fallback = offset + 1 / reader.info.fps
+                    if valid_pts:
+                        if origin_pts is None or abs(
+                            pts - origin_pts - offset
+                        ) > getattr(reader, "timeout", 10):
+                            origin_pts = pts - fallback
+                        relative = pts - origin_pts
+                        offset = relative if relative > offset + 1e-8 else fallback
+                    else:
+                        offset = fallback
+                    delay = min(start + offset, deadline) - now
+                    if delay > 0 and wait(delay):
+                        raise Stopped()
+                    now = self.clock()
+                    if stop.is_set():
+                        raise Stopped()
+                    if now >= deadline:
+                        self.completed = True
+                        return
                 wall = self.wall()
                 yield Frame(bgr, now - start, wall, wall, reader.info.fps, first=first)

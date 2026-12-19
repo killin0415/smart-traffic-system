@@ -5,6 +5,7 @@ import threading
 from dataclasses import dataclass, field
 
 from src.analysis import Analyzer
+from src.capture import SourceControl
 from src.config import LABELS, Camera
 from src.publisher import Publisher, build_event
 from src.snapshot import SnapshotStore, render
@@ -27,9 +28,8 @@ class ModelUnavailable(RuntimeError):
 class _Run:
     source: str
     reader: ReplaySource | LiveSegmentSource
-    cancel: threading.Event = field(default_factory=threading.Event)
+    cancel: SourceControl = field(default_factory=SourceControl)
     ready: threading.Event = field(default_factory=threading.Event)
-    reason: str | None = None
     thread: threading.Thread | None = None
 
 
@@ -118,7 +118,7 @@ class CameraWorker:
             run = self.current
             if run is None:
                 return
-            run.reason = run.reason or "stopped"
+            run.cancel.claim("stopped")
             run.cancel.set()
         run.thread.join()
 
@@ -197,8 +197,7 @@ class CameraWorker:
         except Exception:
             logger.exception("%s: analysis failed", self.camera.camera_id)
         finally:
-            with self.commit:
-                run.reason = run.reason or reason
+            reason = run.cancel.claim(reason)
             if iterator is not None:
                 try:
                     iterator.close()
@@ -206,11 +205,11 @@ class CameraWorker:
                     logger.exception("closing source for %s", self.camera.camera_id)
             self.snapshots.clear()
             stats = self.state.offline(utcnow())
-            self._publish(build_event(self.camera, run.source, stats, run.reason))
+            self._publish(build_event(self.camera, run.source, stats, reason))
             with self.commit:
                 self._status = self._initial("idle")
                 self._status.update(
-                    last_reason=run.reason, observed_at=stats["observed_at"]
+                    last_reason=reason, observed_at=stats["observed_at"]
                 )
                 self.current = None
                 self.idle.set()
