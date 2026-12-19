@@ -141,9 +141,9 @@ export default function MapView() {
         />
       )}
 
-      {delayed.map((camera) => (
+      {delayed.map((camera, i) => (
         <Polyline
-          key={`approach-${camera.cameraId}`}
+          key={`approach-${camera.approachEdgeId ?? camera.cameraId + '-' + i}`}
           positions={camera.approachCoordinates}
           bubblingMouseEvents={false}
           pathOptions={{ color: cameraStatus(camera).color, weight: 9, opacity: 0.9 }}

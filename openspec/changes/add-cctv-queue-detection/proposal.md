@@ -16,7 +16,7 @@
   - 以最近一輪轉綠時的原車列分級：0–1 輛且已清空不加時，2–7 輛或首次未消化加 ¼ 週期，≥ 8 輛或連續 ≥ 2 輪未消化加 1 週期。高等級優先；首輪尚無實測週期時預設 120 秒。多支鏡頭共用路段只取最大一份。VD 重算後重新疊加，不會洗掉或累加。
   - `queue.event` 不套用請求 TTL，依事件的 `observed_at` 判斷順序與時效。收到有效 `offline` 立即移除該鏡頭的加成；超過 300 秒未更新則由每 30 秒的檢查移除。其餘鏡頭仍生效，沒有其他加成時回到 VD 基礎權重。
   - 路線結果附上每條路線的回堵延遲、沿線攝影機狀態，以及「不考慮回堵時的原路線」在回堵下的車程，用來比較改道前後。比較時與 `estimated_time_min` 使用同一個成本模型（`route_cost_hours()`），並在規劃開始時固定一份加成快照，同一筆回應的數字彼此一致。
-- **`route.response` 新增欄位**（向後相容，**非 BREAKING**）：`routes[].queue_delay_min`、`routes[].queue_cameras`、頂層 `queue_baseline`，並附 `routes[].time_breakdown` 和各鏡頭的 `traffic_level`，不更動 `queue.event`。
+- **`route.response` 新增欄位**（向後相容，**非 BREAKING**）：`routes[].queue_delay_min`、`routes[].queue_cameras`、頂層 `queue_baseline`，並附 `routes[].time_breakdown` 和各鏡頭的 `traffic_level`、`approach_edge_id`、`penalty_seconds`，不更動 `queue.event`。
   - multiagent-service 一律輸出前三個欄位，沒有回堵資訊時分別為 `0`、`[]`、`null`。比較物件另帶 `queue_baseline.queue_cameras`，即使建議路線繞過攝影機，仍可從原路線查看依據。
   - 經過回堵路段時，`routes[].estimated_time_min` 會包含回堵延遲；沒有 `queue.event` 時數值與本 change 之前相同。
   - main-service DTO 同步新增欄位與 snake_case 別名，舊訊息缺欄位時用預設值；舊版 consumer 因 `ignoreUnknown` 會忽略新欄位。

@@ -95,6 +95,7 @@ def test_first_congested_uses_base_once_and_releases(provider, graph, seconds, d
         ("clear", 7, 0, 88, "moderate", 22),
         ("clear", 8, 0, 120, "heavy", 120),
         ("queued", 1, 1, None, "moderate", 30),
+        ("queued", 1, 0, 120, "moderate", 30),  # classifier not clear, even with zero residual
         ("queued", 7, 2, 120, "moderate", 30),
         ("queued", 8, 1, None, "heavy", 120),
         ("congested", 1, 1, 88, "heavy", 88),

@@ -104,6 +104,10 @@ data class QueueCamera(
     val approachCoordinates: List<List<Double>> = emptyList(),
     @JsonAlias("traffic_level")
     val trafficLevel: String? = null,
+    @JsonAlias("penalty_seconds")
+    val penaltySeconds: Double? = null,
+    @JsonAlias("approach_edge_id")
+    val approachEdgeId: Int? = null,
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)

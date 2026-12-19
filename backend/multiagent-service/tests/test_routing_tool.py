@@ -117,7 +117,8 @@ class TestRouteResponseSchema:
             "cycles", "observed_at", "snapshot_url",
         )}
         points = [[25, 121.499], [25, 121.5]]
-        camera.update(approach_coordinates=points, traffic_level="heavy", penalty_min=2.0)
+        camera.update(approach_coordinates=points, approach_edge_id=10, traffic_level="heavy",
+                      penalty_min=2.0, penalty_seconds=120)
         common = dict(edges=[10], coordinates=points, polyline=points, queue_cameras=[camera],
                       estimated_time_min=3)
         times = dict(driving_seconds=60, signal_count=0, signal_seconds=0, queue_seconds=120)

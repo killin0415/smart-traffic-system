@@ -71,7 +71,7 @@
   - `rebuild()`、`get_speed()` 直接轉呼叫內部 provider。
   - 內部狀態：每支攝影機的最新事件與對應的 approach edge、每條 approach edge 的「基礎權重」`_base[edge_id]`。
   - **車流與消散分開**：`queue.event` 的 13 欄與 D4 狀態機不變。只看 `cycles[-1]` 的轉綠原車列，不算後續到車。≥ 8 輛或連續至少 2 輪未消散為 `heavy`（1 週期）；其餘 0–1 輛且剩餘為零、判讀已消散才是 `light`（0）；其餘為 `moderate`（¼ 週期），包括 2–7 輛已消散、首次未消散或仍有殘車。`offline` / `stale` 無等級、無加時。`clear` 不等於 `light`。
-  - 候選加成為 `等級係數 × (cycle_length_s 或 QUEUE_DEFAULT_CYCLE_S) × QUEUE_PENALTY_CYCLES / 3600` 小時（預設 1.0 倍）。第一輪或缺實測值 `null` 時使用預設 120 秒，不接受缺欄、零或負值。每條 edge 只取未四捨五入的最大值，同值取 `camera_id` 字典序最小者。只有勝者的 `penalty_min` 記實際加成，其他攝影機為 0。任一來源退出時重算最大值，沒有其他貢獻者才退回基礎權重。
+  - 候選加成為 `等級係數 × (cycle_length_s 或 QUEUE_DEFAULT_CYCLE_S) × QUEUE_PENALTY_CYCLES / 3600` 小時（預設 1.0 倍）。第一輪或缺實測值 `null` 時使用預設 120 秒，不接受缺欄、零或負值。每條 edge 只取未四捨五入的最大值，同值取 `camera_id` 字典序最小者。只有勝者的 `penalty_seconds`、`penalty_min` 記實際加成（由原始值分別取小數 3 位和 2 位），其他攝影機為 0。任一來源退出時重算最大值，沒有其他貢獻者才退回基礎權重。
 - **權重寫入時機**（兩條路徑都直接寫進 graph）：
   1. **收到事件時**：`handle_event()` 更新攝影機狀態後，立刻對受影響的 edge 寫入 `_base + 加成`（或 `_base`）。`expire_stale()` 移除加成時也一樣立即寫回。
   2. **VD 重算時**：`apply_to_graph(graph)` 先呼叫內部 provider 的 `apply_to_graph()`（寫入新的基礎權重並重算速度上界），再以 `graph.get_weight()` 更新所有 `_base`，最後對有加成的 edge 寫入 `_base + 加成`。
@@ -98,7 +98,7 @@
 - **車程**：一律用 `route_cost_hours()`（edge 權重加總 + 路徑內部號誌停等），與 A* 搜尋、`find_top_k_routes()` 排序、`estimated_time_min` 是同一個成本模型。維持 `SIGNAL_PENALTY_SECONDS` 預設 20 秒，只計路徑內部 `has_signal` 節點，不依間距合併，不套用其他 change 的密度係數。原路線在回堵下的車程 = `route_cost_hours(原路線)`；不含回堵的車程 = 上式減去原路線經過的加成總和。
 - **時間明細**：候選路線成本固定後、第一次等待 DB 之前拆出 `time_breakdown`：`signal_count`、`signal_seconds`、`queue_seconds` 及 `driving_seconds`（未四捨五入總秒數扣除號誌與該路線快照加時）。API 的秒數保留至毫秒，`estimated_time_min`、`queue_delay_min` 仍由原始值獨立取小數 2 位。
 - **`rerouted`**：以未四捨五入的成本比較，`原路線在回堵下的車程 − routes[0] 的車程 > 1 秒` 才為 `true`；同分、剛好 1 秒或更小的差距均為 `false`，不因路徑 ID 不同而誤報。
-- 原路線經過加成中的 edge 時才回傳 `queue_baseline`（原路線 edge 幾何一起載入），並將該路線上所有 `moderate`、`heavy` 攝影機以同一快照填入 `queue_baseline.queue_cameras`。否則回 `null`。改道後建議路線可能完全繞開該鏡頭，地圖仍須能由原路線點開依據；以 `camera_id` 去重，不將原路線的延遲算進建議路線。
+- 原路線經過加成中的 edge 時才回傳 `queue_baseline`（原路線 edge 幾何一起載入），並將該路線上所有 `moderate`、`heavy` 攝影機以同一快照填入 `queue_baseline.queue_cameras`。否則回 `null`。改道後建議路線可能完全繞開該鏡頭，地圖仍須能由原路線點開依據；marker 以 `camera_id` 去重、加時線依 `approach_edge_id` 判斷，每條路線均保留該鏡頭於該進入路段的貢獻；不將原路線的延遲算進建議路線。
 
 ### D8. 執行緒與事件迴圈
 

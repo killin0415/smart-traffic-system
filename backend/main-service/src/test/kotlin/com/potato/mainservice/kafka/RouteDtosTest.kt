@@ -47,6 +47,7 @@ class RouteDtosTest {
         {
           "camera_id":"T000262","name":"測試路口","latitude":25.04155,"longitude":121.54385,
           "state":"congested","traffic_level":"heavy","consecutive_uncleared":2,"penalty_min":1.5,
+          "penalty_seconds":90.0,"approach_edge_id":10,
           "cycles":[
             {"green_start":"2026-01-01T01:00:00Z","green_end":"2026-01-01T01:00:30Z",
              "queued_at_green_start":8,"crossed_during_green":5,"remaining_at_green_end":3,"uncleared":true},
@@ -115,6 +116,8 @@ class RouteDtosTest {
         assertEquals(90.0, times.path("queueSeconds").asDouble())
         assertEquals("heavy", tree["routes"][0]["queueCameras"][0].path("trafficLevel").asText())
         assertEquals("heavy", tree["queueBaseline"]["queueCameras"][0].path("trafficLevel").asText())
+        assertEquals(90.0, tree["routes"][0]["queueCameras"][0].path("penaltySeconds").asDouble())
+        assertEquals(10, tree["queueBaseline"]["queueCameras"][0].path("approachEdgeId").asInt())
         assertFalse(http.contains("time_breakdown"))
         assertFalse(http.contains("traffic_level"))
         assertEquals(2.5, tree["queueBaseline"]["estimatedTimeMinWithoutQueue"].asDouble())

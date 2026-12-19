@@ -43,6 +43,22 @@ it('shows the bypassed camera even below the reroute threshold', () => {
   expect(result.delayed).toEqual([camera()])
 })
 
+it('keeps both approaches from one camera but deduplicates identical edges across routes', () => {
+  const a = camera({ approachEdgeId: 20, trafficLevel: 'moderate', penaltyMin: 0, penaltySeconds: 0.25 })
+  const b = camera({ ...a, approachEdgeId: 40, approachCoordinates: [[2, 3], [4, 5]] })
+  const result = queueOverlay({
+    routes: [route({ queueCameras: [b] })],
+    queueBaseline: baseline({ queueCameras: [a] }),
+  }, 0)
+  expect(result.cameras).toEqual([b])
+  expect(result.delayed).toEqual([b, a])
+  expect(sameApproach(a, { ...a, approachEdgeId: 21 })).toBe(false)
+  const shared = queueOverlay({
+    routes: [route({ queueCameras: [a] })], queueBaseline: baseline({ queueCameras: [a] }),
+  }, 0)
+  expect(shared.delayed).toEqual([a])
+})
+
 it('falls back to baseline endpoints for a short polyline and accepts old responses', () => {
   const comparison = baseline({ queueCameras: undefined, polyline: [[1, 2]] })
   const overlay = queueOverlay({ routes: [route()], queueBaseline: comparison }, 0)

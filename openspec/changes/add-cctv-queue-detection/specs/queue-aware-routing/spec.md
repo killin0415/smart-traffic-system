@@ -74,12 +74,19 @@ handler SHALL 依 `kafka-messaging` 的 `queue.event` 契約驗證 message key �
 
 #### Scenario: 首輪沒有實測週期
 - **WHEN** 使用預設設定，攝影機首次未消散，原車列 1–7 輛、`cycle_length_s=null`
-- **THEN** SHALL 為 `moderate`，立即加 30 秒；若 ≥ 8 輛則 SHALL 為 `heavy`、加 120 秒
+- **THEN** SHALL 為 `moderate`，立即加 30 秒；即使分類器回報首次未消散且剩餘數剛好為零，仍適用
+
+#### Scenario: 首輪達繁重門檻
+- **WHEN** 使用預設設定，首次未消散、原車列 ≥ 8 輛且 `cycle_length_s=null`
+- **THEN** SHALL 為 `heavy`、加 120 秒，而非 30 秒
 
 #### Scenario: 已消散仍按轉綠原車列分級
 - **WHEN** 某路段僅有一支攝影機，週期為 120 秒，本輪狀態 `clear` 且剩餘 0
 - **THEN** 原車列為 0–1、2–7、≥ 8 輛時 SHALL 分別套用 0、30、120 秒，取代舊加成而非累加
-- **AND** 若 1 輛仍未通過，即使分類器判為已消散，SHALL 至少套用普通車流的 30 秒
+
+#### Scenario: 分類消散但未清空
+- **WHEN** 使用預設倍率，週期為 120 秒，原車列僅 1 輛且仍未通過，分類器卻判為已消散
+- **THEN** SHALL 為 `moderate`，加 30 秒
 
 #### Scenario: 連續未消散優先於車數
 - **WHEN** 原車列僅一輛但連續第二輪未消散，實測週期 88 秒
@@ -119,8 +126,8 @@ VD 重算呼叫 `QueueAwareWeightProvider.apply_to_graph()` 時，系統 SHALL �
 `plan_optimal_route()` 的每條路線 SHALL 附上以下欄位，且 SHALL 一律輸出（沒有回堵資訊時為預設值）：
 - `time_breakdown`：`driving_seconds`（行駛）、`signal_count`（途中號誌數）、`signal_seconds`（號誌停等）、`queue_seconds`（CCTV 加時）。三項秒數由本次搜尋的原始成本分解，精確至毫秒；`estimated_time_min` 由未四捨五入的總時間換算。
 - `queue_delay_min`：該路線經過的各 edge 的實際加成各計一次（先累加原始值，再換算分鐘、四捨五入至小數點後 2 位），沒有時為 0。`estimated_time_min` SHALL 已包含這段延遲。
-- `queue_cameras`：approach edge 出現在該路線上的攝影機，依路線順序、同一 edge 再按 `camera_id` 排列，每筆包含 `camera_id`、`name`、`latitude`、`longitude`、`state`（`clear` / `queued` / `congested` / `offline` / `stale`）、`traffic_level`（`light` / `moderate` / `heavy` / `null`）、`consecutive_uncleared`、`penalty_min`（本攝影機實際貢獻的分鐘數，僅最大值勝者非零，取小數 2 位）、`cycles`（0–2 筆，欄位同 `queue.event`）、`snapshot_url`（可為 `null`）、`observed_at`、`approach_coordinates`（該路線實際經過的那條 approach edge 的形狀，`[lat, lng]` 陣列；有 edge 幾何時用幾何，否則用兩端點）。
-- `offline` 與 `stale` 的 `queue_cameras` 項目 SHALL 保留最後的 `observed_at`，但 `penalty_min` 與 `consecutive_uncleared` 為 0、`cycles=[]`、`snapshot_url=null`。
+- `queue_cameras`：approach edge 出現在該路線上的攝影機，依路線順序、同一 edge 再按 `camera_id` 排列，每筆包含 `camera_id`、`name`、`latitude`、`longitude`、`state`（`clear` / `queued` / `congested` / `offline` / `stale`）、`traffic_level`（`light` / `moderate` / `heavy` / `null`）、`consecutive_uncleared`、`approach_edge_id`（該路線對應的進入路段 ID）、`penalty_seconds`（該路段勝者實際貢獻的秒數，保留至毫秒，其他鏡頭為 0）、`penalty_min`（同一加成換算分鐘，取小數 2 位）、`cycles`（0–2 筆，欄位同 `queue.event`）、`snapshot_url`（可為 `null`）、`observed_at`、`approach_coordinates`（該路線實際經過的那條 approach edge 的形狀，`[lat, lng]` 陣列；有 edge 幾何時用幾何，否則用兩端點）。
+- `offline` 與 `stale` 的 `queue_cameras` 項目 SHALL 保留最後的 `observed_at`，但 `penalty_seconds`、`penalty_min` 與 `consecutive_uncleared` 為 0、`cycles=[]`、`snapshot_url=null`。
 
 #### Scenario: 途中號誌與 CCTV 分列
 - **WHEN** 預設每節點 20 秒，起點、終點及途中 8 個節點有號誌，行駛 197.3 秒，CCTV 加時 30 秒

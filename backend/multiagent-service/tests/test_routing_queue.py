@@ -144,12 +144,37 @@ async def test_same_edge_delay_once_order_geometry_and_no_graph_mutation(setup):
     cameras = original["queue_cameras"]
     assert [c["camera_id"] for c in cameras] == list("ABCD")
     assert [c["penalty_min"] for c in cameras] == [2, 0, 0.5, 0]
+    assert [c["penalty_seconds"] for c in cameras] == [120, 0, 30, 0]
+    assert [c["approach_edge_id"] for c in cameras] == [10, 10, 20, 20]
     assert [c["traffic_level"] for c in cameras] == ["heavy", "heavy", "moderate", "light"]
     assert [c["state"] for c in cameras] == ["congested", "congested", "queued", "clear"]
     assert cameras[0]["approach_coordinates"] == list(map(list, [ORIGIN, MIDPOINT, SIGNAL]))
     assert cameras[-1]["approach_coordinates"] == list(map(list, [SIGNAL, DEST]))
     assert cameras[0]["cycles"] == event()["cycles"]
     assert result["queue_baseline"]["queue_cameras"] == cameras[:3]
+
+
+@pytest.mark.asyncio
+async def test_one_camera_can_win_only_on_the_bypassed_approach(setup):
+    session, _, _ = setup
+    start, end = (25.0, 121.498), (25.0, 121.5)
+    graph = network(
+        {1: start, 2: (25, 121.499), 3: (24.9995, 121.499), 4: end},
+        {10: (1, 2, 20), 20: (2, 4, 20), 30: (1, 3, 25), 40: (3, 4, 25)},
+    )
+    provider = QueueAwareWeightProvider(MagicMock(), graph, clock=lambda: NOW)
+    apply(provider, "A", "clear", queued=3)
+    apply(provider, "B", "clear", queued=8, approach_bearing_deg=40)
+    apply(provider, "C", "clear", queued=8, longitude=121.499)
+    result = await routing.plan_optimal_route(session, graph, provider, *start, *end, k=1)
+    chosen, base = result["routes"][0], result["queue_baseline"]
+    assert chosen["edges"] == [30, 40] and base["edges"] == [10, 20] and base["rerouted"]
+
+    def charges(route):
+        return [(c["camera_id"], c["approach_edge_id"], c["penalty_seconds"]) for c in route["queue_cameras"]]
+
+    assert charges(chosen) == [("A", 40, 0), ("B", 40, 120)]
+    assert charges(base) == [("C", 10, 120), ("A", 20, 30)]
 
 
 @pytest.mark.asyncio
@@ -186,6 +211,18 @@ async def test_strict_one_second_threshold_uses_raw_costs(setup, delay, rerouted
     assert base["rerouted"] is rerouted
     if first == 10:
         assert base["estimated_time_min"] == result["routes"][0]["estimated_time_min"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cycle,seconds,minutes", [(94, 23.5, 0.39), (1, 0.25, 0.0)])
+async def test_camera_contribution_is_not_derived_from_rounded_minutes(setup, cycle, seconds, minutes):
+    apply(setup[2], state="clear", queued=3, seconds=cycle)
+    result = await plan(setup)
+    route = result["routes"][0]
+    camera = route["queue_cameras"][0]
+    assert camera["penalty_min"] == route["queue_delay_min"] == minutes
+    assert camera["penalty_seconds"] == route["time_breakdown"]["queue_seconds"] == seconds
+    assert result["queue_baseline"]["queue_cameras"] == [camera]
 
 
 @pytest.mark.asyncio

@@ -795,14 +795,17 @@ def _queue_cameras(
             level = camera.traffic_level
             if delayed_only and level not in ("moderate", "heavy"):
                 continue
+            contribution = delay.penalty_hours if cid == delay.winner_id else 0.0
             cameras.append({
                 "camera_id": cid, "name": camera.name,
                 "latitude": camera.latitude, "longitude": camera.longitude,
                 "state": camera.state, "traffic_level": level,
                 "consecutive_uncleared": camera.consecutive_uncleared,
                 "cycles": list(camera.cycles), "observed_at": camera.observed_at,
-                "snapshot_url": camera.snapshot_url, "approach_coordinates": shape,
-                "penalty_min": round(delay.penalty_hours * 60, 2) if cid == delay.winner_id else 0.0,
+                "snapshot_url": camera.snapshot_url,
+                "approach_edge_id": eid, "approach_coordinates": shape,
+                "penalty_min": round(contribution * 60, 2),
+                "penalty_seconds": round(contribution * 3600, 3),
             })
     return cameras
 

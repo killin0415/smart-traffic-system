@@ -35,6 +35,9 @@ export interface QueueCamera {
   trafficLevel?: 'light' | 'moderate' | 'heavy' | null
   consecutiveUncleared: number
   penaltyMin: number
+  /** This camera's contribution for this approach, before rounding to minutes. */
+  penaltySeconds?: number | null
+  approachEdgeId?: number | null
   cycles: QueueCycle[]
   snapshotUrl: string | null
   observedAt: string

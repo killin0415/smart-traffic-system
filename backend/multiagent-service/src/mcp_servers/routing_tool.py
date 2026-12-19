@@ -50,6 +50,8 @@ class QueueCamera(BaseModel):
     traffic_level: TrafficLevel | None = None
     consecutive_uncleared: int
     penalty_min: float
+    penalty_seconds: float | None = None
+    approach_edge_id: int | None = None
     cycles: list[QueueCycle]
     snapshot_url: str | None
     observed_at: str

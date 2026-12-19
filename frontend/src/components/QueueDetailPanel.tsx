@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  addsDelay, cameraStatus, formatSeconds, isActive, queueOverlay, queueStatus, sameApproach,
+  cameraSeconds, cameraStatus, formatSeconds, isActive, queueOverlay, queueStatus, sameApproach,
 } from '../lib/queueOverlay'
 import { useAppStore } from '../store'
 import type { QueueCamera, QueueCycle } from '../types/api'
@@ -69,12 +69,20 @@ function CycleTable({ cycles }: { cycles: QueueCycle[] }) {
   )
 }
 
+function contribution(camera: QueueCamera, delayed: QueueCamera[], scope: string) {
+  const seconds = cameraSeconds(camera)
+  if (!seconds && delayed.some((c) => sameApproach(c, camera))) {
+    return `${scope ? scope + '：' : ''}同路段採用其他鏡頭，未重複加時`
+  }
+  return `${scope}此鏡頭加時 ${formatSeconds(seconds)}`
+}
+
 export default function QueueDetailPanel() {
   const current = useAppStore((s) => s.currentRoute)
   const index = useAppStore((s) => s.selectedRouteIndex)
   const selected = useAppStore((s) => s.selectedQueueCameraId)
   const select = useAppStore((s) => s.setSelectedQueueCameraId)
-  const { route, cameras } = queueOverlay(current, index)
+  const { route, cameras, delayed } = queueOverlay(current, index)
   const camera = cameras.find((c) => c.cameraId === selected)
 
   useEffect(() => {
@@ -93,9 +101,11 @@ export default function QueueDetailPanel() {
     sameApproach(c, camera) ||
     (c.latitude === camera.latitude && c.longitude === camera.longitude)
   ))
-  const otherDelay = others.some((c) => addsDelay(c) && sameApproach(c, camera))
+  const otherDelay = delayed.some((c) => c.cameraId !== selected && sameApproach(c, camera))
   const onRoute = route?.queueCameras?.some((c) => c.cameraId === selected)
   const comparison = current.queueBaseline
+  const original = comparison?.queueCameras?.find((c) => c.cameraId === selected)
+  const split = onRoute && original && !sameApproach(camera, original)
   const detailed = !!current.routes[0].timeBreakdown
   const included = detailed ? '含 CCTV' : '含回堵'
   const minutes = (value: number) => detailed ? value.toFixed(2) : Math.round(value)
@@ -121,11 +131,10 @@ export default function QueueDetailPanel() {
             </span>
           </div>
           {!inactive && camera.trafficLevel && (
-            <p className="mt-1 text-xs font-medium tabular-nums">
-              {otherDelay && !camera.penaltyMin
-                ? '同路段採用其他鏡頭，未重複加時'
-                : `${onRoute ? '' : '原路線'}此鏡頭加時 ${formatSeconds(camera.penaltyMin * 60)}`}
-            </p>
+            <div className="mt-1 text-xs font-medium tabular-nums">
+              <p>{contribution(camera, delayed, split ? '所選路線' : onRoute ? '' : '原路線')}</p>
+              {split && <p>{contribution(original, delayed, '原路線')}</p>}
+            </div>
           )}
         </div>
         <button

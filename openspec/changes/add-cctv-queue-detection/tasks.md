@@ -84,7 +84,7 @@
 - [x] 7.7 `src/agents/routing.py` 的 `plan_optimal_route()`：
   - 在 `find_top_k_routes()` 前取 `snapshot()`（provider 沒有此方法時視為空快照）。
   - 在第一個 await 前，以 `astar(..., weight_overrides={加成 edge: 快照基礎權重}, search_box=最終使用的 bbox)` 算原路線，並以 `route_cost_hours()` 算兩種車程與 `rerouted`（未四捨五入差值 > 1 秒）。
-  - 依快照填入每條路線的 `queue_delay_min` 與 `queue_cameras`，按 edge 加總再取小數 2 位，只有勝者記 `penalty_min`；以實際經過的 edge 幾何或端點填 `approach_coordinates`。把原路線 edge 一併送進 `load_edge_geometries()` 以產生 `queue_baseline.polyline` 及 `queue_baseline.queue_cameras`。
+  - 依快照填入每條路線的 `queue_delay_min` 與 `queue_cameras`，按 edge 加總再取小數 2 位，依 `approach_edge_id` 分開判斷，只有勝者記 `penalty_min`、`penalty_seconds`；以實際經過的 edge 幾何或端點填 `approach_coordinates`。把原路線 edge 一併送進 `load_edge_geometries()` 以產生 `queue_baseline.polyline` 及 `queue_baseline.queue_cameras`。
   - 路線規劃不修改 graph；`_ROUTE_SUMMARY_KEYS` 不變。擴充 `tests/test_routing_tool.py` 與 `tests/test_chat_agent.py`，確認路線與 `route_payload` 保留完整回堵資訊，LLM 摘要不含鏡頭、座標或比較物件。
 - [x] 7.8 `tests/test_routing_queue.py`（小型合成路網）：正常與回堵路段、共用 edge 只計一次、完全繞開時仍能從原路線找到回堵鏡頭、原路線仍最快、恰差 1 秒、未影響原路線、規劃途中 DB await 期間送入新事件或重算 VD 仍一致、單次規劃不改 graph、未訂閱時欄位為預設值
 - [x] 7.9 在 `backend/multiagent-service/` 執行 `uv run --all-extras pytest tests/ -m "not integration"` 與 `uv run --all-extras pytest tests/ -m integration`（需 Docker），確認既有與新增測試通過
@@ -98,7 +98,7 @@
 
 - [x] 9.1 `src/types/api.ts` 新增 `QueueCycle`、`QueueCamera`（`snapshotUrl` 可空）、`QueueBaseline`（含 `polyline?`、`queueCameras?`）；`RouteItem` 加 `queueDelayMin?`、`queueCameras?`；`RouteResponse` 加可空的 `queueBaseline?`
 - [x] 9.2 `src/store/index.ts` 新增 `selectedQueueCameraId` 與 setter；`setCurrentRoute`（含清空、一般結果及 `anchorMarkers`）、`setSelectedRouteIndex`、`setOriginMarker`、`setDestMarker`、`setOriginText`、`setDestText` 都同步清空選擇。`src/store/index.test.ts` 覆蓋六個動作與文字相同時維持原狀的兩個分支
-- [x] 9.3 新增 `src/lib/queueOverlay.ts` 與 `src/lib/queueOverlay.test.ts`：狀態顏色、回堵路段、原路線形狀（`polyline` 不足 2 點退回 `coordinates`）、有比較物件即合併兩處鏡頭並以 `cameraId` 去重（虛線才受 `rerouted` 限制），兼容舊回應
+- [x] 9.3 新增 `src/lib/queueOverlay.ts` 與 `src/lib/queueOverlay.test.ts`：狀態顏色、回堵路段、原路線形狀（`polyline` 不足 2 點退回 `coordinates`）、有比較物件即合併兩處鏡頭，marker 以 `cameraId` 去重、線按 `approachEdgeId` 分開（虛線才受 `rerouted` 限制），兼容舊回應
 - [x] 9.4 `src/components/MapView.tsx`：畫出 CCTV marker、依等級標色的加時路段、有比較時的原路線回堵鏡頭及 `rerouted=true` 時的原路線虛線，調整視野。點選開啟詳情，事件不應誤觸選點；路線清除後移除回堵圖層。新增 `src/components/MapView.test.tsx`，以替身驗證圖層、點擊、完全繞開時的原路線鏡頭（含恰差 1 秒、無虛線時仍可點選且延遲不重算）、切換與清空
 - [x] 9.5 在 `src/App.tsx` 掛載 `src/components/QueueDetailPanel.tsx`：顯示名稱、狀態、0–2 輪有效週期、改道前後車程與「僅供比較」附註。圖片附 URL 編碼的 `observedAt` 指定判讀定格，無 URL 不發請求，載入失敗顯示替代文字；處理離線、過期與關閉
 - [x] 9.6 `src/components/RouteSummary.tsx`：顯示選中路線的行駛、號誌與 CCTV 加時明細（缺明細相容舊回應），不重複加入原路線延遲
@@ -118,5 +118,5 @@
 
 - [x] 11.1 保留事件狀態機，依 D5 測試車數臨界、未消散優先序、週期缺值、共用與退場；同一費用用於 A*、排序、ETA 與原路線比較
 - [x] 11.2 由同一次查詢產生 `time_breakdown` 與 `traffic_level`，測試 20 秒途中號誌、零鏡頭、改道、等待 DB 期間資料刷新與舊版 route/chat 相容性
-- [x] 11.3 前端顯示所選路線三項明細、三級標記與實際加時，測試 30 秒、舊版回應、共用與繞路、斷線狀態
+- [x] 11.3 前端顯示所選路線三項明細、三級標記與實際加時，測試 30 秒、秒數精度、舊版回應、共用與繞路（包含同鏡頭多進入路段）、斷線狀態
 - [ ] 11.4 以隔離範例核對三級、改道與撤銷，更新驗收記錄。白天選點及號誌候選值另存，實拍不接正式加時，不抵扣 3.x、6.4、10.2 或 10.4 的現場要求

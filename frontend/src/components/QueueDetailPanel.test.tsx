@@ -80,6 +80,22 @@ it('explains a zero contribution from a competing camera', () => {
   expect(screen.getByText('此鏡頭加時 120 秒')).toBeInTheDocument()
 })
 
+it('keeps distinct charges on the selected and original approaches of one camera', () => {
+  const selected = camera({
+    state: 'clear', trafficLevel: 'moderate', approachEdgeId: 40, penaltyMin: 0, penaltySeconds: 0,
+  })
+  const winner = camera({ cameraId: 'B', trafficLevel: 'heavy', approachEdgeId: 40, penaltySeconds: 120 })
+  const original = camera({
+    ...selected, approachEdgeId: 20, approachCoordinates: [[1, 2], [3, 4]], penaltyMin: 0.39, penaltySeconds: 23.5,
+  })
+  open({
+    routes: [route({ queueCameras: [selected, winner] })],
+    queueBaseline: baseline({ queueCameras: [original] }),
+  })
+  expect(screen.getByText('所選路線：同路段採用其他鏡頭，未重複加時')).toBeInTheDocument()
+  expect(screen.getByText('原路線此鏡頭加時 24 秒')).toBeInTheDocument()
+})
+
 it('does not replace a 404 still with a live image or erase the original cycles', () => {
   openCamera(camera())
   const image = screen.getByRole('img')

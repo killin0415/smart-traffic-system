@@ -106,6 +106,22 @@ it('draws the selected approach only once and preserves legacy layers', () => {
   expect(screen.queryAllByRole('button')).toHaveLength(0)
 })
 
+it('draws a bypassed charge even if the selected approach has another winner for the same camera', () => {
+  const a = camera({ state: 'queued', trafficLevel: 'moderate', approachEdgeId: 40, penaltyMin: 0 })
+  const b = camera({ cameraId: 'B', name: 'B', trafficLevel: 'heavy', approachEdgeId: 40, penaltyMin: 2 })
+  const original = camera({ ...a, approachEdgeId: 20, approachCoordinates: [[1, 2], [3, 4]], penaltyMin: 0.5 })
+  state().setCurrentRoute({
+    routes: [route({ queueCameras: [a, b] })],
+    queueBaseline: baseline({ queueCameras: [original] }),
+  })
+  render(<MapView />)
+  expect(screen.getAllByTitle(/復興南路/)).toHaveLength(1)
+  const paths = screen.getAllByTestId('jam')
+  expect(paths.map((p) => p.dataset.color)).toEqual(['#dc2626', '#d97706'])
+  fireEvent.click(paths[1])
+  expect(state().selectedQueueCameraId).toBe('A')
+})
+
 it('switches camera state and removes layers on a new pick', () => {
   const clear = camera({ cameraId: 'B', name: '另一個路口', state: 'clear' })
   state().setCurrentRoute({ routes: [route({ queueCameras: [camera()] }), route({ queueCameras: [clear] })] })
