@@ -185,9 +185,8 @@ class LiveSegmentSource:
                     if valid_pts:
                         origin_pts = pts
                 else:
-                    # HLS hands the decoder many frames at once. Pace presentation
-                    # before wall-time sampling, or a whole segment can collapse
-                    # into one observation. The stream's PTS needn't start at zero.
+                    # HLS hands the decoder many frames at once. Pace their
+                    # presentation; the stream's PTS needn't start at zero.
                     # Use a fixed origin so repeated/missing PTS don't add a
                     # second frame interval when timestamps resume. Re-anchor
                     # discontinuities too large for a continuous live stream.
@@ -211,4 +210,7 @@ class LiveSegmentSource:
                         self.completed = True
                         return
                 wall = self.wall()
-                yield Frame(bgr, now - start, wall, wall, reader.info.fps, first=first)
+                # A late packet is not a longer traffic signal. Sample and
+                # debounce in video seconds; live event timestamps remain UTC
+                # at processing time, and the deadline stays monotonic.
+                yield Frame(bgr, offset, wall, wall, reader.info.fps, first=first)

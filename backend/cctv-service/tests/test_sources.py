@@ -192,7 +192,7 @@ def test_live_time_and_explicit_end_only(finish):
 
 
 @pytest.mark.parametrize("pts_kind", ["stream-clock", "missing", "repeated", "partial"])
-def test_live_paces_hls_bursts_before_sampling_on_wall_time(pts_kind):
+def test_live_paces_hls_bursts_before_sampling(pts_kind):
     from src.detector import FrameSampler
 
     clock = Clock()
@@ -223,6 +223,7 @@ def test_live_paces_hls_bursts_before_sampling_on_wall_time(pts_kind):
     assert len(frames) == 300
     assert all(f.wall_time == f.media_time for f in frames)
     assert frames[-1].elapsed_s == pytest.approx(299 / 30)
+    assert clock.t == pytest.approx(299 / 30)
     sampler = FrameSampler(5)
     sampled = [f.bgr for f in frames if sampler.take(f.elapsed_s)]
     assert sampled == list(range(0, 300, 6))
@@ -301,3 +302,49 @@ def test_live_timestamp_jump_does_not_stall_capture():
     frames = list(source.frames(threading.Event()))
     assert [f.elapsed_s for f in frames] == pytest.approx([0, 0.2, 0.4, 0.6])
     assert reader.closed
+
+
+@pytest.mark.parametrize("end", [66, 90])
+def test_late_hls_packet_does_not_extend_a_green_flash(camera, end):
+    from src.analysis import Analyzer
+    from src.detector import Detections
+
+    clock = Clock()
+
+    def packets():
+        for i in range(150):
+            # A late segment separates adjacent frames by > 1s of wall time.
+            if i == 60:
+                clock.t = 3
+            image = np.zeros((64, 80, 3), dtype=np.uint8)
+            if 54 <= i < end:
+                image[:10, 60:70, 1] = 255
+            yield image, i / 30
+        yield SegmentComplete()
+
+    source = LiveSegmentSource(
+        "001",
+        5,
+        reader=lambda *a, **kw: Reader(packets()),
+        clock=clock,
+        wall=clock.wall,
+        wait=clock.wait,
+    )
+    detector, tracker = Mock(), Mock()
+    detector.detect.return_value = Detections([], [])
+    tracker.update.return_value = ()
+    analyzer = Analyzer(camera, detector=detector, tracker=tracker)
+    analyses = [
+        a
+        for f in source.frames(threading.Event())
+        if (a := analyzer.process(f)) is not None
+    ]
+    completed = [c for a in analyses for c, _ in a.completed]
+    # Only the actual 1.2s green qualifies, never the 0.4s flash.
+    assert len(completed) == int(end == 90)
+    assert len(analyses) == 25
+    late = analyses[10].sample.frame
+    assert late.elapsed_s == pytest.approx(2)
+    assert (
+        late.media_time == late.wall_time == datetime(2026, 12, 1, 0, 0, 3, tzinfo=UTC)
+    )
