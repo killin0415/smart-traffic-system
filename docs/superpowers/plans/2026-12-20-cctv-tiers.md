@@ -41,4 +41,11 @@
 ### 3. 驗收
 
 - [x] 以隔離路網比對原 Demo 起訖、三級加時與撤銷；白天觀測僅記錄有證據的候選值，不拿合成結果充當實拍。
-- [ ] 同步驗收紀錄與 tasks，執行 `openspec validate add-cctv-queue-detection --strict`、乾淨快照回歸和獨立審查；修正後驗證遠端 develop。
+- [x] 同步驗收紀錄與 tasks，執行 `openspec validate add-cctv-queue-detection --strict`、乾淨快照回歸和獨立審查；修正後驗證遠端 develop。
+
+### 驗收結果
+
+- [實際路網與三級回應](../../../references/cctv-queue-acceptance.md#三級加時與號誌明細)：兩組起訖的六個結果都與獨立 Dijkstra 計算相符。
+- 審查後修正同鏡頭多路段貢獻、秒數精度與錄影時間戳跳變。複審未發現剩餘阻斷問題。
+- 乾淨版本共 817 項測試通過（CCTV 260、路線服務 403 + 38、Kotlin 43、前端 73）；前端建置、lint 和 16 項 OpenSpec 嚴格驗證通過。
+- [白天場勘](../../../references/cctv-daylight-calibration.md)只有離線候選值；未啟用正式攝影機，8 項需現場資料的任務保留未勾選。
