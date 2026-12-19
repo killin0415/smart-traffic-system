@@ -51,6 +51,19 @@ cctv-service SHALL 從 `backend/cctv-service/config/cameras.json` 載入監測�
 - **WHEN** 執行 `uv run python scripts/record_cctv_clip.py --camera-id T000123 --ccd-id 123 --duration 150`，且攝影機狀態為 `Responding`
 - **THEN** SHALL 寫出 `<CCTV_CLIPS_DIR>/<camera_id>/<session_id>.mp4`（`CCTV_CLIPS_DIR` 預設為 repo 根目錄的 `data/cctv/clips`），`session_id` 為第一個影格寫入時的本地時間（格式 `YYYYMMDDTHHMMSS`）
 - **AND** SHALL 另寫同名 `.json` sidecar，至少包含 `camera_id`、`ccd_id`、`session_id`、`started_at`（第一個影格的時間，ISO 8601、含時區偏移）、`duration_s`、`fps`、`width`、`height`、`truncated`（正常錄完為 `false`）
+- **AND** 新錄影（含中斷保留片段）SHALL 另記 `capture_offsets_us`，依寫入順序每幀一個相對首幀的標準化播放時間（整數微秒）；`duration_s` 仍為實際 MP4 長度，人工標註與重播仍依 MP4 時間
+
+#### Scenario: 離線校準不得誤用壓縮時間
+- **WHEN** `check_cctv_signal.py` 讀到與本段相符的 `capture_offsets_us`，影格完整且相鄰間隔均小於 1 秒
+- **THEN** SHALL 用這組時間抽樣、確認燈色及計算 P，清楚說明不是 MP4 標註時間；不改寫檔案
+
+#### Scenario: 無法確認號誌連續
+- **WHEN** `capture_offsets_us` 與片段 ID 或幀數不符、型別或範圍錯誤、不是從零遞增，或任何相鄰時間差 ≥ 1 秒（燈色穩定窗）
+- **THEN** 校準工具 SHALL 回傳非零並說明原因，不報 P、不退回名目幀率
+
+#### Scenario: 舊錄影沒有擷取時間
+- **WHEN** 影片無 sidecar，或舊 sidecar 未含 `capture_offsets_us`
+- **THEN** SHALL 保留 MP4 時間檢查，並提示無擷取時間、須核對缺幀
 
 #### Scenario: 錄製長度無效
 - **WHEN** `--duration` 不是 1–150 的整數

@@ -35,6 +35,12 @@ uv run python scripts/record_cctv_clip.py --camera-id <CCTVID> --ccd-id <播放�
 檔名必須和 sidecar 的 `session_id` 及 `started_at` 當地日期時間（精確到秒）一致。
 不要將不同相機錄到同一個 session ID，也不要在公開 Demo 播放原片。
 
+新錄影在本機 sidecar 加記 `capture_offsets_us`，逐幀保留相對首幀的播放時間
+（微秒）。固定幀率 MP4 遇到缺幀會壓短車流與號誌時間，不能直接拿來校準。
+`check_cctv_signal.py` 用該序列抽幀、量 P；若時間無效或幀間相隔達 1 秒，
+整段不報 P。沒有序列的舊片只顯示 MP4 時間並提示人工核對。
+**校準秒數不是標註秒數**：`duration_s`、重播、人工標註都仍依 MP4 時間。
+
 1. 比對 VD 車速與流量，找能看清停止線、車道和號誌的固定角度鏡頭。
    分別量測尖峰及離峰相鄰兩次綠燈起點間隔 P，記下方向、時段及時制；
    選擇使 `0.75C < P <= 1.5C` 成立的 C。不同時制的片段可在 sidecar

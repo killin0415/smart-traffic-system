@@ -1,3 +1,5 @@
+import json
+
 import cv2
 import numpy as np
 import pytest
@@ -31,6 +33,84 @@ def test_timing_is_read_only_and_distinguishes_partial_green(tmp_path, capsys):
     assert "4.000" in out and "6.000" in out and "12.000" in out
     assert "P=8.000" in out and "within" in out and "incomplete" in out
     assert sorted(tmp_path.iterdir()) == [video]
+
+
+def test_calibration_uses_capture_time_not_compressed_video_or_wall_time(
+    tmp_path, capsys
+):
+    video = signal_clip(tmp_path)
+    sidecar = video.with_suffix(".json")
+    data = json.dumps(
+        {
+            "session_id": video.stem,
+            "capture_offsets_us": [250_000 * i for i in range(80)],
+        }
+    )
+    sidecar.write_text(data, encoding="utf-8")
+    assert (
+        main([str(video), "--roi", "60", "0", "10", "10", "--cycle-length-s", "12"])
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "capture" in out and "5.000" in out and "15.000" in out
+    assert "P=10.000" in out and "P=8.000" not in out
+    assert sidecar.read_text(encoding="utf-8") == data
+
+
+def test_one_second_gap_must_not_be_interpreted_as_a_continuous_signal(
+    tmp_path, capsys
+):
+    video = signal_clip(tmp_path)
+    offsets = [i * 200_000 + (800_000 if i >= 40 else 0) for i in range(80)]
+    video.with_suffix(".json").write_text(
+        json.dumps({"session_id": video.stem, "capture_offsets_us": offsets}),
+        encoding="utf-8",
+    )
+    assert main([str(video), "--roi", "60", "0", "10", "10"]) == 1
+    output = capsys.readouterr()
+    assert "gap" in output.err and "P=" not in output.out
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [
+        None,
+        [0],
+        [0] * 80,
+        list(range(1, 81)),
+        [False, *range(1, 80)],
+        [0, 1.0, *range(2, 80)],
+        [0, 2, 1, *range(3, 80)],
+        [*range(79), 150_000_001],
+    ],
+)
+def test_invalid_trace_never_falls_back_to_nominal_fps(tmp_path, capsys, offsets):
+    video = signal_clip(tmp_path)
+    video.with_suffix(".json").write_text(
+        json.dumps({"session_id": video.stem, "capture_offsets_us": offsets}),
+        encoding="utf-8",
+    )
+    assert main([str(video), "--roi", "60", "0", "10", "10"]) == 1
+    output = capsys.readouterr()
+    assert "capture_offsets_us" in output.err and "P=" not in output.out
+
+
+def test_previous_recordings_without_offsets_keep_video_time(tmp_path, capsys):
+    video = signal_clip(tmp_path)
+    video.with_suffix(".json").write_text("{}", encoding="utf-8")
+    assert main([str(video), "--roi", "60", "0", "10", "10"]) == 0
+    out = capsys.readouterr().out
+    assert "MP4" in out and "P=8.000" in out
+
+
+def test_trace_from_another_session_is_not_trusted(tmp_path, capsys):
+    video = signal_clip(tmp_path)
+    video.with_suffix(".json").write_text(
+        json.dumps({"session_id": "other", "capture_offsets_us": list(range(80))}),
+        encoding="utf-8",
+    )
+    assert main([str(video), "--roi", "60", "0", "10", "10"]) == 1
+    assert "capture_offsets_us" in capsys.readouterr().err
 
 
 def test_no_measured_interval_must_not_report_calibration(tmp_path, capsys):

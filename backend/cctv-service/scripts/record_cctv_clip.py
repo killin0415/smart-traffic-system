@@ -34,7 +34,7 @@ def main(argv=None, *, root=None, source=LiveSegmentSource):
     segment = source(args.ccd_id, args.duration)
     error = None
     writer = None
-    count = 0
+    capture_offsets_us = []
     try:
         for frame in segment.frames(threading.Event()):
             if writer is None:
@@ -53,10 +53,12 @@ def main(argv=None, *, root=None, source=LiveSegmentSource):
                     raise StreamOpenFailed("cannot open MP4 writer")
             # HLS decoders deliver packets in bursts. Limit both media length
             # and wall time; do not write frames beyond the requested period.
-            if count < round(fps * args.duration):
+            if len(capture_offsets_us) < round(fps * args.duration):
                 writer.write(frame.bgr)
-                count += 1
-        if not segment.completed or count == 0:
+                # Fixed-rate MP4 timestamps can compress a gappy HLS stream.
+                # Keep the presentation clock for calibration, not replay labels.
+                capture_offsets_us.append(round(frame.elapsed_s * 1_000_000))
+        if not segment.completed or not capture_offsets_us:
             raise StreamOpenFailed("segment ended early")
     except (SourceError, OSError, cv2.error) as exc:
         error = exc if isinstance(exc, SourceError) else StreamOpenFailed(str(exc))
@@ -64,19 +66,20 @@ def main(argv=None, *, root=None, source=LiveSegmentSource):
     finally:
         if writer is not None:
             writer.release()
-            if not count:
+            if not capture_offsets_us:
                 path.unlink(missing_ok=True)
-    if count:
+    if capture_offsets_us:
         sidecar = {
             "camera_id": args.camera_id,
             "ccd_id": args.ccd_id,
             "session_id": sid,
             "started_at": started.isoformat(),
-            "duration_s": min(count / fps, args.duration),
+            "duration_s": min(len(capture_offsets_us) / fps, args.duration),
             "fps": fps,
             "width": width,
             "height": height,
             "truncated": error is not None,
+            "capture_offsets_us": capture_offsets_us,
         }
         if error:
             sidecar["reason"] = error.reason

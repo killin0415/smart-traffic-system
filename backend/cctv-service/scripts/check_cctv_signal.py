@@ -1,6 +1,7 @@
 """Inspect candidate green starts in one recorded MP4. Never write labels or change calibration."""
 
 import argparse
+import json
 import math
 import sys
 import threading
@@ -18,6 +19,38 @@ from src.state import within_period
 from src.taipei_player import SourceError
 
 
+def _capture_offsets(path: Path, count: int) -> list[int] | None:
+    """Use recorded presentation times only if every written frame is covered."""
+    sidecar = path.with_suffix(".json")
+    if not sidecar.exists():
+        return None
+    meta = json.loads(sidecar.read_text(encoding="utf-8-sig"))
+    if not isinstance(meta, dict):
+        raise ValueError("expected a JSON object in recording sidecar")  # noqa: TRY004 - invalid file contents
+    if "capture_offsets_us" not in meta:
+        return None  # legacy constant-rate recording
+    offsets = meta["capture_offsets_us"]
+    if (
+        meta.get("session_id") != path.stem
+        or not isinstance(offsets, list)
+        or not offsets
+        or len(offsets) != count
+        or any(type(t) is not int or not 0 <= t <= 150_000_000 for t in offsets)
+        or offsets[0] != 0
+        or any(b <= a for a, b in pairwise(offsets))
+    ):
+        raise ValueError(
+            "capture_offsets_us must match this recording and increase from zero"
+        )
+    gap = max((b - a for a, b in pairwise(offsets)), default=0)
+    # A blind interval as long as the phase debounce can hide a transition.
+    if gap >= 1_000_000:
+        raise ValueError(
+            f"capture gap of {gap / 1_000_000:.3f} s; cannot verify adjacent greens"
+        )
+    return offsets
+
+
 def inspect(path: Path, roi: list[int]) -> list[float]:
     """Read only local constant-rate recordings, before a camera configuration exists."""
     if not path.is_file():
@@ -27,13 +60,18 @@ def inspect(path: Path, roi: list[int]) -> list[float]:
     starts = []
     with BoundedReader(path, threading.Event()) as reader:
         fps = reader.info.fps
+        offsets = _capture_offsets(path, reader.info.count)
+        if offsets is None:
+            print(
+                "MP4 time only: no recorded capture offsets; check for missing frames."
+            )
+        else:
+            print("Using capture presentation time, not MP4 annotation offsets.")
         for i in range(reader.info.count):
             decoded = reader.read()
             if decoded is None:
                 raise ValueError("incomplete recording")
-            # record_cctv_clip writes fixed-rate MP4. Only offsets are measured;
-            # this inspection never connects phases across separate files.
-            elapsed = i / fps
+            elapsed = i / fps if offsets is None else offsets[i] / 1_000_000
             if not sampler.take(elapsed):
                 continue
             at = datetime.fromtimestamp(elapsed, UTC)
