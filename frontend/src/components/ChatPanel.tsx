@@ -38,6 +38,7 @@ export default function ChatPanel() {
       ts: Date.now(),
     })
     setThinking(true)
+    const sentRevision = useAppStore.getState().routeRevision
     try {
       const res = await postChatMessage(content, sessionId)
       appendMessage({
@@ -46,6 +47,9 @@ export default function ChatPanel() {
         content: res.reply,
         ts: Date.now(),
       })
+      // Keep the reply, but don't undo a map edit or replace a newer manual query.
+      const current = useAppStore.getState()
+      if (current.routeRevision !== sentRevision || current.loading) return
       if (res.routeResult && res.routeResult.routes.length > 0) {
         // The agent chose the endpoints, so show them as the markers.
         setCurrentRoute(res.routeResult, { anchorMarkers: true })

@@ -1,6 +1,7 @@
 import { it, vi, expect, beforeEach, afterEach, describe } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
-import type { RouteItem, RouteResponse } from '../types/api'
+import type { ChatMessageResponse, RouteItem, RouteResponse } from '../types/api'
+import { camera } from '../test/queueFixtures'
 import RouteForm from './RouteForm'
 import ChatPanel from './ChatPanel'
 import { useAppStore } from '../store'
@@ -115,6 +116,19 @@ describe('route form field binding (#09)', () => {
     expect(s.originMarker).toEqual([25.05, 121.51])
     expect(s.destMarker).toEqual([25.04, 121.53])
   })
+
+  it('does not resurrect a superseded query after switching alternatives', async () => {
+    const current = { routes: [route([]), route([])] }
+    useAppStore.getState().setCurrentRoute(current)
+    vi.mocked(postRoute).mockResolvedValueOnce({ routes: [route([])] })
+    render(<RouteForm />)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '規劃路線' }))
+      useAppStore.getState().setSelectedRouteIndex(1)
+    })
+    expect(useAppStore.getState().currentRoute).toBe(current)
+    expect(useAppStore.getState().selectedRouteIndex).toBe(1)
+  })
 })
 
 describe('address search (#18)', () => {
@@ -151,6 +165,52 @@ describe('address search (#18)', () => {
 })
 
 describe('chat input (#21)', () => {
+  const routeResult = {
+    routes: [{ ...route([[25.01, 121.52], [25.02, 121.53]]), queueCameras: [camera()] }],
+  }
+
+  function send() {
+    let reply!: (value: ChatMessageResponse) => void
+    vi.mocked(postChatMessage).mockImplementationOnce(
+      () => new Promise<ChatMessageResponse>((resolve) => { reply = resolve }),
+    )
+    render(<ChatPanel />)
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '規劃送貨路線' } })
+    fireEvent.click(screen.getByRole('button', { name: '送出' }))
+    return async () => {
+      await act(async () => reply({ reply: '查詢結果', suggested_actions: [], routeResult }))
+      expect(screen.getByText('查詢結果')).toBeInTheDocument()
+    }
+  }
+
+  it('anchors a chat route with queue evidence when no newer map action intervened', async () => {
+    const reply = send()
+    act(() => useAppStore.getState().setOriginText(useAppStore.getState().originText))
+    await reply()
+    expect(useAppStore.getState().currentRoute).toBe(routeResult)
+    expect(useAppStore.getState().originMarker).toEqual([25.01, 121.52])
+  })
+
+  it.each([
+    ['clearing', () => useAppStore.getState().setCurrentRoute(null)],
+    ['picking', () => useAppStore.getState().setDestMarker([25.08, 121.55])],
+    ['editing', () => useAppStore.getState().setOriginText('忠孝東路')],
+    ['switching', () => useAppStore.getState().setSelectedRouteIndex(1)],
+    ['new result', () => useAppStore.getState().setCurrentRoute({ routes: [route([])] })],
+    ['new form request', () => useAppStore.getState().setLoading(true)],
+  ] as const)('after %s, a late chat reply cannot restore old CCTV layers', async (_, change) => {
+    const reply = send()
+    act(change)
+    const manual = useAppStore.getState()
+    await reply()
+    const final = useAppStore.getState()
+    expect(final.currentRoute).toBe(manual.currentRoute)
+    expect(final.selectedRouteIndex).toBe(manual.selectedRouteIndex)
+    expect(final.originText).toBe(manual.originText)
+    expect(final.destMarker).toBe(manual.destMarker)
+  })
+
   it('IME completion Enter does not send the unfinished draft', async () => {
     render(<ChatPanel />)
     const input = screen.getByRole('textbox')

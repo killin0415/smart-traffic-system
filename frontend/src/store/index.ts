@@ -27,6 +27,8 @@ export interface SetRouteOptions {
  * never submit coordinates that no longer match what the field shows.
  */
 interface RouteSlice {
+  /** A newer route choice or edit invalidates in-flight responses, even after undo. */
+  routeRevision: number
   currentRoute: RouteResponse | null
   selectedRouteIndex: number
   selectedQueueCameraId: string | null
@@ -105,22 +107,26 @@ function applyThemeToDocument(theme: Theme) {
   }
 }
 
-const clearedRoute = {
-  currentRoute: null,
-  selectedRouteIndex: 0,
-  selectedQueueCameraId: null,
+function clearedRoute(previous?: RouteSlice) {
+  return {
+    routeRevision: previous ? previous.routeRevision + 1 : 0,
+    currentRoute: null,
+    selectedRouteIndex: 0,
+    selectedQueueCameraId: null,
+  }
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
-  ...clearedRoute,
+  ...clearedRoute(),
   originMarker: null,
   destMarker: null,
   originText: '',
   destText: '',
   setCurrentRoute(route, options = {}) {
+    const reset = clearedRoute(get())
     if (route === null) {
       set({
-        ...clearedRoute,
+        ...reset,
         originMarker: null,
         destMarker: null,
         originText: '',
@@ -135,7 +141,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const lastPoint = coords[coords.length - 1]
       const last: [number, number] = [lastPoint[0], lastPoint[1]]
       set({
-        ...clearedRoute,
+        ...reset,
         currentRoute: route,
         originMarker: first,
         destMarker: last,
@@ -144,10 +150,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       })
       return
     }
-    set({ ...clearedRoute, currentRoute: route })
+    set({ ...reset, currentRoute: route })
   },
   setSelectedRouteIndex(index) {
-    set({ selectedRouteIndex: index, selectedQueueCameraId: null })
+    set({
+      routeRevision: get().routeRevision + 1,
+      selectedRouteIndex: index,
+      selectedQueueCameraId: null,
+    })
   },
   setSelectedQueueCameraId(id) {
     set({ selectedQueueCameraId: id })
@@ -156,28 +166,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       originMarker: marker,
       originText: marker ? (label ?? formatPoint(marker)) : '',
-      ...clearedRoute,
+      ...clearedRoute(get()),
     })
   },
   setDestMarker(marker, label) {
     set({
       destMarker: marker,
       destText: marker ? (label ?? formatPoint(marker)) : '',
-      ...clearedRoute,
+      ...clearedRoute(get()),
     })
   },
   setOriginText(text) {
     set((state) =>
       text === state.originText
         ? state
-        : { originText: text, originMarker: null, ...clearedRoute },
+        : { originText: text, originMarker: null, ...clearedRoute(state) },
     )
   },
   setDestText(text) {
     set((state) =>
       text === state.destText
         ? state
-        : { destText: text, destMarker: null, ...clearedRoute },
+        : { destText: text, destMarker: null, ...clearedRoute(state) },
     )
   },
 

@@ -30,25 +30,18 @@ export default function RouteForm() {
 
   async function handleSubmit() {
     if (!originMarker || !destMarker) return
-    // The exact endpoints this request is for. If either changes before the
-    // response lands (new map pick, edit, clear), the response is stale and
-    // must not touch the map or the markers.
-    const sentOrigin = originMarker
-    const sentDest = destMarker
-    const isCurrent = () => {
-      const s = useAppStore.getState()
-      return s.originMarker === sentOrigin && s.destMarker === sentDest
-    }
+    // Also discard a response if the user selected a different route in the meantime.
+    const sentRevision = useAppStore.getState().routeRevision
     setLoading(true)
     try {
       const res = await postRoute({
-        originLat: sentOrigin[0],
-        originLng: sentOrigin[1],
-        destLat: sentDest[0],
-        destLng: sentDest[1],
+        originLat: originMarker[0],
+        originLng: originMarker[1],
+        destLat: destMarker[0],
+        destLng: destMarker[1],
         topK: 3,
       })
-      if (!isCurrent()) return
+      if (useAppStore.getState().routeRevision !== sentRevision) return
       if (!res.routes || res.routes.length === 0) {
         showError(res.error ?? '找不到可行路線')
         return
