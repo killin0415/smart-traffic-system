@@ -9,15 +9,20 @@ End-to-end demo stack for a Taipei-area smart traffic navigation system.
 - **`backend/multiagent-service/`** — FastAPI + custom Kafka consumer (Python /
   `uv`). Hosts the routing agent, chat agent, geocoding agent, and the
   TDX/VD/parking ingestion loops.
+- **[`backend/cctv-service/`](backend/cctv-service/README.md)** — optional queue detection.
+  Local controls are at `http://127.0.0.1:8010` only. The frontend proxies **only**
+  `GET /cctv/cameras/{camera_id}/snapshot.jpg?observedAt=...` (de-identified JPEG),
+  never camera commands or raw clips. No trained model or clips? Routing still
+  works with VD speeds; no queue delay is added.
 - **`frontend/`** — Vite + React 19 + TypeScript + Tailwind v3 + Leaflet
   single-page demo app.
 - **`infra/`** — `docker-compose.yml` for TimescaleDB, Kafka, ZooKeeper, plus
-  Dockerfiles for the three application services and a one-shot `data-init`
+  Dockerfiles for the four application services and a one-shot `data-init`
   container that seeds the Taipei road graph.
 
 ## Quick start (Docker — one command)
 
-For running on a fresh machine. Builds all three application images, brings
+For running on a fresh machine. Builds all four application images, brings
 up the infra, seeds the Taipei road graph, and serves the SPA on
 <http://localhost:5173>.
 

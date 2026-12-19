@@ -1,0 +1,1 @@
+camera_id,session_id,cycle_idx,green_start_s,green_end_s,queued_at_green_start,remaining_at_green_end,uncleared,scenario

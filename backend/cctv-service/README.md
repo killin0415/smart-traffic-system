@@ -1,0 +1,109 @@
+# CCTV queue detection
+
+Run commands here, always via `uv` (Python 3.12). Use `uv sync --frozen`,
+`uv run pytest`, and `uv run python main.py`. The API listens on
+`http://127.0.0.1:8010`. Compose publishes it only on loopback. The web
+proxy exposes **only** the processed snapshot GET, never the controls.
+
+The repository starts with no calibrated cameras or human annotations.
+`GET /health` reports `model_loaded: false` until a trained decision tree
+exists. No model means no automatic replay and HTTP 503 for start requests
+on configured cameras. The route service does not depend on this service.
+
+CPU PyTorch and torchvision come from the explicit PyTorch CPU index.
+The torch cap keeps the MobileNet checkpoint bundled with Deep SORT readable
+without turning off weights-only loading. The tests load it on CPU.
+The Docker build downloads YOLO once. For local use, allow the first model
+load to download `yolo26n.pt` or set `YOLO_WEIGHTS` to a trusted local file.
+Use only locally trained, trusted joblib artifacts. Do not commit raw video,
+credentials or YOLO weights.
+
+## 選點與錄影
+
+以下指令從 `backend/cctv-service` 執行。只在查詢候選清單時需要
+`TDX_CLIENT_ID`、`TDX_CLIENT_SECRET`，不要把憑證或原始影片放入 image。
+
+```powershell
+uv run --env-file ../../.env python scripts/list_tdx_cctv.py --out ../../data/cctv/cameras.csv
+uv run python scripts/record_cctv_clip.py --camera-id <CCTVID> --ccd-id <播放頁id> --duration 150
+```
+
+每次只取 1–150 整數秒，不自動續錄。無首幀不留檔；部分中斷會保留能讀取的
+內容、以非零代碼退出並標記 `truncated` 和 `reason`。錄影存在
+`CCTV_CLIPS_DIR/<camera_id>/<YYYYMMDDTHHMMSS>.mp4`（預設目錄
+`../../data/cctv/clips`）和同名 JSON，時間以首幀的當地時間為準。
+不要將不同相機錄到同一個 session ID，也不要在公開 Demo 播放原片。
+
+1. 比對 VD 車速與流量，找能看清停止線、車道和號誌的固定角度鏡頭。
+   分別量測尖峰及離峰相鄰兩次綠燈起點間隔 P，記下方向、時段及時制；
+   選擇使 `0.75C < P <= 1.5C` 成立的 C。不同時制的片段可在 sidecar
+   指定正的 `cycle_length_s`；即時模式只在符合相機設定的時段使用。
+2. 在 `config/cameras.json` 陣列中每支鏡頭填一個物件。下例只示範
+   欄位，數值並非實測，請用原始解析度的像素校準。停止線兩點須相異，
+   上游參考點不可在線上。座標取路口，而非拍攝點；方向為車輛進入路口的
+   方位角（北 0、東 90）。`signal_roi` 為綠燈的 [x, y, 寬, 高]，
+   無法辨識時填 null，僅允許重播。
+
+```json
+{
+  "camera_id": "EXAMPLE", "ccd_id": "000", "name": "示意路口東向",
+  "intersection": {"lat": 25.04, "lng": 121.54},
+  "approach_bearing_deg": 90, "cycle_length_s": 80,
+  "lane_polygon": [[100,300],[230,300],[400,600],[40,600]],
+  "stop_line": [[100,300],[230,300]], "upstream_side_point": [160,400],
+  "signal_roi": [110,50,16,20], "replay_clips": []
+}
+```
+
+3. 在 `../multiagent-service` 設定 `DATABASE_URL` 後執行
+   `uv run python scripts/check_cctv_approach.py`。用路名、方位角及兩端座標核對
+   實際進入路段，避開路口內的短連接線。調整座標或方向後重新檢查。
+
+## 人工標註與訓練
+
+依照 `dataset/labels.csv` 標頭，每個完整綠燈一列。秒數從該片首幀起算；
+略過起點不足 1 秒或跨片的週期。只計綠燈開始已在上游車道的原車列，
+末尾仍未越線者算剩餘，後到車不補入。人工判斷 `uncleared` 為 0 或 1。
+整段沒有完整週期時，只在 sidecar 加 `"no_valid_cycle": true`，不建標籤、
+不納入切分。空車列的完整週期不同於無樣本片段。
+
+至少 60 個週期，涵蓋 `smooth`、`normal_wait`、`congested`。依 session
+分組填 `dataset/splits.json` 的 `dev` 與 `test`；兩組不得重疊，相接的
+Demo 片段留在同一組。開發集在排除偵測為空的原車列後仍須有兩類；
+測試集至少 20 輪，其中至少 5 輪未消散。不要用測試集調整分類器。
+
+```powershell
+uv run python scripts/train_queue_classifier.py
+uv run python scripts/evaluate_queue.py
+```
+
+檢查 `models/queue_tree.joblib`、`reports/queue_tree.txt` 以及
+`reports/evaluation.{md,json}`。MAE > 2 或 F1 < 0.80 會回傳 1。
+逐筆檢查誤判以區分遮擋、漏檢、追蹤 ID 改變等因素；沒有實測資料時不提供分數。
+Compose 內設定、標註、模型均在建置時複製，變更後要重建服務；
+原片與 sidecar 則從主機唯讀掛載至 `/clips`。
+
+## 操作與查驗
+
+預設 `CCTV_MODE=replay`，依每支鏡頭的 `replay_clips` 時間順序循環；
+`idle` 僅接受手動啟動。推論預設每秒 5 幀（`CCTV_PROCESS_FPS`），等幀
+上限為 10 秒（`CCTV_FRAME_TIMEOUT_S`）。單機 Kafka 預設
+`KAFKA_BOOTSTRAP_SERVERS=localhost:9092`；單機啟動 multiagent-service
+時須自行設 `KAFKA_SUBSCRIBE_TOPICS=chat.request,route.request,geocode.request,queue.event`。
+Compose 已設定。以下 PowerShell 以實際 ID 與片名（不含副檔名）代入：
+
+```powershell
+$base = 'http://127.0.0.1:8010'
+$cam = "$base/cameras/<CCTVID>"
+Invoke-RestMethod "$base/health"
+Invoke-RestMethod "$base/cameras"
+Invoke-RestMethod "$cam/replay" -Method Post -ContentType application/json -Body '{"session_ids":["20260101T090000"]}'
+Invoke-RestMethod "$cam/stop" -Method Post
+Invoke-RestMethod "$cam/live-segment" -Method Post -ContentType application/json -Body '{"duration_s":120}'
+```
+
+即時啟動回 202 不代表已取流，請從 `/cameras` 查 `source` 和
+`last_reason`。即時期間切換須先 stop。週期定格只保留最新一張；
+必須把事件的原始 UTC 字串做 URL 編碼後放入 `observedAt`，404 不應改取
+其他畫面。每個週期結束後重新規劃，首輪未消散不加時，連續兩輪才加時；
+離線或過期後再查，加成應消失。這不是推播式導航。

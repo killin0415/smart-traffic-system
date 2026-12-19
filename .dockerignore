@@ -3,6 +3,8 @@
 
 # --- VCS / IDE ---
 .git/
+.superpowers/
+**/*.pt
 .github/
 .idea/
 .vscode/

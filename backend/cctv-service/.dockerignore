@@ -1,0 +1,14 @@
+*
+!pyproject.toml
+!uv.lock
+!main.py
+!src/
+!scripts/
+!dataset/
+!models/
+!config/
+!README.md
+**/__pycache__
+**/*.pt
+**/*.mp4
+**/.env

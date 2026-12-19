@@ -1,0 +1,86 @@
+import json
+from datetime import UTC, datetime
+from unittest.mock import Mock
+
+import cv2
+import numpy as np
+import pytest
+
+from scripts.record_cctv_clip import main
+from src.sources import Frame
+from src.taipei_player import (
+    CameraNotResponding,
+    FrameTimeout,
+    PollTimeout,
+    RateLimited,
+    StreamOpenFailed,
+)
+
+BASE = ["--camera-id", "T000123", "--ccd-id", "001", "--duration"]
+
+
+@pytest.mark.parametrize("invalid", ["0", "1.5", "-4", "151", "x"])
+def test_invalid_duration_before_network(tmp_path, invalid, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(BASE + [invalid], root=tmp_path, source=Mock(side_effect=AssertionError))
+    assert exc.value.code != 0 and "150" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        CameraNotResponding("cancel"),
+        RateLimited(),
+        PollTimeout(),
+        StreamOpenFailed(),
+        FrameTimeout(),
+    ],
+)
+def test_no_first_frame_leaves_no_artifacts(tmp_path, failure, capsys):
+    source = Mock()
+    source.return_value.frames.side_effect = failure
+    assert main(BASE + ["5"], root=tmp_path, source=source) == 1
+    assert str(failure) in capsys.readouterr().err
+    assert not list(tmp_path.rglob("*"))
+
+
+@pytest.mark.parametrize(
+    "failure", [None, StreamOpenFailed(), FrameTimeout(), "early_end"]
+)
+def test_one_mp4_sidecar_and_partial_failure(tmp_path, failure, capsys):
+    def stream(_):
+        for i in range(10 if failure is None else 4):
+            ts = datetime(2026, 12, 1, 1, 2, 3, i * 100000, UTC)
+            yield Frame(
+                np.zeros((64, 80, 3), dtype=np.uint8), i / 10, ts, ts, 10, first=not i
+            )
+        if isinstance(failure, Exception):
+            raise failure
+
+    factory = Mock()
+    factory.return_value.frames = stream
+    factory.return_value.completed = failure is None
+    assert main(BASE + ["1"], root=tmp_path, source=factory) == int(failure is not None)
+    assert factory.call_count == 1
+    (path,) = tmp_path.rglob("*.mp4")
+    meta = json.loads(path.with_suffix(".json").read_text())
+    assert path.parent.name == meta["camera_id"] == "T000123"
+    assert meta["ccd_id"] == "001" and meta["session_id"] == path.stem
+    ts = datetime.fromisoformat(meta["started_at"])
+    assert ts.utcoffset() is not None and ts.strftime("%Y%m%dT%H%M%S") == path.stem
+    assert meta["truncated"] is (failure is not None)
+    assert (meta["width"], meta["height"], meta["fps"]) == (80, 64, 10)
+    assert meta["duration_s"] == pytest.approx(0.4 if failure else 1)
+    if failure:
+        assert meta["reason"] == (
+            "frame_timeout"
+            if isinstance(failure, FrameTimeout)
+            else "stream_open_failed"
+        )
+        assert meta["reason"] in capsys.readouterr().err
+    cap = cv2.VideoCapture(str(path))
+    assert cap.isOpened() and cap.get(cv2.CAP_PROP_FRAME_COUNT) == (
+        4 if failure else 10
+    )
+    cap.release()

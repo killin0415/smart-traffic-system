@@ -67,7 +67,7 @@ services:
 
   # --- 4. Kafka topic bootstrapper ---
   # One-shot container that waits for Kafka to be ready and creates the
-  # 6 application topics used by main-service ↔ multiagent-service so that
+  # application request/reply and event topics so that
   # consumers don't spam UNKNOWN_TOPIC_OR_PART on first boot.
   kafka-init:
     image: confluentinc/cp-kafka:7.4.0
@@ -86,7 +86,7 @@ services:
         sleep 2;
       done;
       echo 'kafka-init: creating topics...';
-      for t in chat.request chat.response route.request route.response traffic.metrics traffic.alerts geocode.request geocode.response; do
+      for t in chat.request chat.response route.request route.response traffic.metrics traffic.alerts geocode.request geocode.response queue.event; do
         kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic $$t --partitions 1 --replication-factor 1;
       done;
       echo 'kafka-init: topic list:';
@@ -204,8 +204,29 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://admin:secret@timescaledb:5432/traffic_data
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      KAFKA_SUBSCRIBE_TOPICS: chat.request,route.request,geocode.request
+      KAFKA_SUBSCRIBE_TOPICS: chat.request,route.request,geocode.request,queue.event
       REDIS_URL: redis://redis:6379
+    networks:
+      - traffic-net
+
+  # Independent event source. Only the host can issue camera controls.
+  cctv-service:
+    build:
+      context: ../backend/cctv-service
+    image: stm/cctv-service:dev
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8010:8010"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      CCTV_CLIPS_DIR: /clips
+      CCTV_MODE: ${CCTV_MODE:-replay}
+      CCTV_PROCESS_FPS: ${CCTV_PROCESS_FPS:-5}
+      CCTV_FRAME_TIMEOUT_S: ${CCTV_FRAME_TIMEOUT_S:-10}
+    volumes:
+      - ../data/cctv/clips:/clips:ro
     networks:
       - traffic-net
 
