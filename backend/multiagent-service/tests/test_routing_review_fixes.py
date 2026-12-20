@@ -281,6 +281,7 @@ async def test_from_db_skips_edges_private_cars_cannot_use():
             self.max_speed_kmh = 50
             self.oneway = True
             self.road_name = "Rd"
+            self.osm_way_id = self.geojson = None
 
     nodes = [_TN(1, 25.0, 121.50), _TN(2, 25.0, 121.501), _TN(3, 25.0, 121.502)]
     edges = [
@@ -296,6 +297,10 @@ async def test_from_db_skips_edges_private_cars_cannot_use():
         calls["n"] += 1
         result = MagicMock()
         result.scalars.return_value.all.return_value = nodes if calls["n"] == 1 else edges
+        result.all.return_value = edges
+        result.scalar_one_or_none.return_value = {
+            "version": 1, "inventory": [], "relations": [], "timed": [], "barriers": [],
+        }
         return result
 
     session = MagicMock()

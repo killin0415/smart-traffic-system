@@ -127,8 +127,8 @@ services:
       - traffic-net
 
   # --- 7. One-shot data initialiser ---
-  # Idempotent: downloads taiwan-latest.osm.pbf, runs osm2pgsql + graph build +
-  # VD static seeding. Skips itself when traffic_node already has >=1000 rows.
+  # Verify the existing graph or publish a complete car graph, turn policy
+  # and VD stations from the bundled snapshot or regional OSM extract.
   data-init:
     build:
       context: ..

@@ -1,4 +1,4 @@
-# One-shot tooling image. Brings up the toolchain (osm2pgsql + postgres client
+# One-shot tooling image. Brings up the toolchain (osmium + postgres client
 # + a small uv-managed Python venv) needed to seed an empty TimescaleDB with
 # the OSM road graph and Taipei VD static data.
 #
@@ -24,7 +24,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        osm2pgsql \
         osmium-tool \
         postgresql-client \
         curl \
@@ -41,8 +40,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         sqlalchemy==2.0.48 \
         geoalchemy2==0.19.0
 
-# Import SQL + style files + Python seeders live at repo /scripts.
+# Import SQL and Python seeders live at repo /scripts.
 COPY scripts /app/scripts
+COPY backend/multiagent-service/src/road_rules /app/backend/multiagent-service/src/road_rules
+COPY infra/init-db/06-default-maxspeed-fn.sql infra/init-db/07-car-routing.sql /app/infra/init-db/
+RUN sed -i 's/\r$//' /app/scripts/*.sh
 
 # Optional pre-built DB snapshot (see infra/data-init/export-snapshot.sh).
 # When present, the entrypoint restores it in seconds instead of running the

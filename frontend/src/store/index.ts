@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { RouteResponse } from '../types/api'
+import { routeShape } from '../lib/routeShape'
 
 export interface ChatMessage {
   id: string
@@ -146,7 +147,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
     const firstRoute = route.routes[0]
-    const coords = firstRoute?.coordinates ?? []
+    const coords = routeShape(firstRoute ?? null)
     if (options.anchorMarkers && coords.length >= 2) {
       const first: [number, number] = [coords[0][0], coords[0][1]]
       const lastPoint = coords[coords.length - 1]

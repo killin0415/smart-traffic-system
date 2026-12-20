@@ -13,8 +13,8 @@ tables once at startup, then exposes:
   - find_top_k_routes: penalty-based top-K (3.0×). Ranking and ETA use
     `route_cost_hours`, the same cost A* searches with (edge weights +
     interior signal waits), minus the alternative-route multiplier.
-  - plan_optimal_route: validate coords -> snap origin/dest (bounded snap
-    distance, reachability fallback) -> bbox -> top-K (widening retries,
+  - plan_optimal_route: validate coords -> project onto the nearest open
+    directed road shapes -> bbox -> top-K (widening retries,
     last one unbounded) -> enrich with speed cameras, parking suggestions
     and the stored edge geometry (`polyline`).
   - query_parking_near_destination: PostGIS LATERAL join for nearby parking.
@@ -27,6 +27,8 @@ import json
 import logging
 import math
 import os
+from collections import Counter
+from copy import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -35,15 +37,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.agents.parking import MAX_AVAILABILITY_AGE_MINUTES
 from src.db.models import SpeedCamera, TrafficEdge, TrafficNode
+from src.road_rules.policy import CarPolicy, TurnIndex
+from src.road_rules.profile import CAR_ROAD_CLASSES
 
 if TYPE_CHECKING:
     from src.agents.queue_overlay import QueueSnapshot
+    from src.agents.road_snap import RoadIndex
 
 logger = logging.getLogger(__name__)
 
 EARTH_RADIUS_KM = 6371.0
 DEFAULT_TOP_K = 3
 DEFAULT_PENALTY = 3.0
+_UNRESTRICTED = TurnIndex()  # in-memory fixtures only; DB graphs require a policy
 
 # Signal-stop penalty (hours) per traffic_node with has_signal=TRUE that A*
 # routes through. Default 20 s ≈ 60-90 s cycle × ~50% green ratio.
@@ -62,16 +68,6 @@ RETRY_MIN_PADDING_KM = 6.0
 # Beyond this the point is outside the loaded network (e.g. another city)
 # and we refuse instead of silently routing to an unrelated node.
 MAX_SNAP_DISTANCE_KM = float(os.getenv("MAX_SNAP_DISTANCE_KM", "2.0"))
-
-# OSM highway classes a private car may drive on. Anything else that slipped
-# into traffic_edge (busway, elevator, bus_guideway, raceway, ...) is dropped
-# at load time. NULL road_class is kept (legacy rows without a class).
-CAR_ROAD_CLASSES = frozenset({
-    "motorway", "motorway_link", "trunk", "trunk_link",
-    "primary", "primary_link", "secondary", "secondary_link",
-    "tertiary", "tertiary_link", "unclassified", "residential",
-    "living_street", "service", "road",
-})
 
 # Snap-with-reachability tuning. The floor (100) keeps the post-contraction
 # Taipei graph (~30-50k nodes) at a meaningful min-reach threshold; the
@@ -109,6 +105,7 @@ class GraphEdge:
     # without another graph lookup.
     source_lat_lng: tuple[float, float] | None = None
     target_lat_lng: tuple[float, float] | None = None
+    osm_way_id: int | None = None
 
 
 @dataclass
@@ -200,6 +197,12 @@ class RoadGraph:
     """
 
     def __init__(self) -> None:
+        self.policy: CarPolicy | None = None
+        self.turns: TurnIndex | None = None
+        self.actual_ids: dict[int, int] = {}
+        self.roads: RoadIndex | None = None
+        self.intervals: dict[int, tuple[float, float]] = {}
+        self.clips: dict[int, list[tuple[float, float]]] = {}
         self.nodes: dict[int, GraphNode] = {}
         self.edges: dict[int, GraphEdge] = {}
         self.adjacency: dict[int, list[tuple[int, int, float]]] = {}
@@ -210,6 +213,32 @@ class RoadGraph:
         # Kept >= the true value so the A* heuristic stays admissible even
         # when live (VD) speeds exceed the static max speed.
         self._dynamic_speed_bound_kmh: float = 0.0
+
+    def frozen(self) -> RoadGraph:
+        """Pin one policy minute for snaps, retries, alternatives and comparison."""
+        if self.turns is not None or self.policy is None:
+            return self
+        view = copy(self)
+        view.turns = self.policy.at()
+        return view
+
+    def physical(self, eid: int) -> int:
+        return self.actual_ids.get(eid, eid)
+
+    def anchors(self, nodes: list[int], edges: list[int]) -> list[int]:
+        """Wire IDs are always real DB anchors. Only polyline is clipped."""
+        if not edges:
+            return [n for n in nodes if n >= 0]
+        return [
+            self.edges[self.physical(edges[0])].source_node_id,
+            *nodes[1:-1],
+            self.edges[self.physical(edges[-1])].target_node_id,
+        ]
+
+    def index_roads(self, shapes: dict[int, list[tuple[float, float]]]) -> None:
+        from src.agents.road_snap import RoadIndex
+
+        self.roads = RoadIndex(self, shapes)
 
     @classmethod
     async def from_db(cls, session: AsyncSession) -> RoadGraph:
@@ -225,7 +254,15 @@ class RoadGraph:
                 has_signal=bool(n.has_signal),
             )
 
-        edge_rows = (await session.execute(select(TrafficEdge))).scalars().all()
+        del node_rows
+        # Fetch geometries once, without hydrating 150k ORM objects or
+        # exceeding the bind limit with an IN clause containing the whole map.
+        edge_rows = (await session.execute(text("""
+            SELECT id, source_node_id, target_node_id, road_name, length_km, road_class,
+                   max_speed_kmh, oneway, osm_way_id, ST_AsGeoJSON(geom) AS geojson
+            FROM traffic_edge ORDER BY id
+        """))).all()
+        shapes = {}
         skipped_by_class: dict[str, int] = {}
         for e in edge_rows:
             if e.road_class is not None and e.road_class not in CAR_ROAD_CLASSES:
@@ -244,8 +281,11 @@ class RoadGraph:
                 oneway=bool(e.oneway),
                 source_lat_lng=(src.latitude, src.longitude) if src else None,
                 target_lat_lng=(tgt.latitude, tgt.longitude) if tgt else None,
+                osm_way_id=e.osm_way_id,
             )
             graph.edges[e.id] = ge
+            if e.geojson:
+                shapes[e.id] = [(y, x) for x, y in json.loads(e.geojson)["coordinates"]]
             # Forward adjacency only: the SQL rebuild emits a separate
             # traffic_edge row per direction for non-oneway streets, so we
             # MUST NOT mirror the entry here (doing so would double-count).
@@ -255,6 +295,7 @@ class RoadGraph:
             if e.max_speed_kmh and e.max_speed_kmh > graph.max_speed_kmh:
                 graph.max_speed_kmh = e.max_speed_kmh
 
+        del edge_rows
         # Ensure every node has both adjacency entries (even if isolated).
         for nid in graph.nodes:
             graph.adjacency.setdefault(nid, [])
@@ -264,6 +305,15 @@ class RoadGraph:
         for u, neighbors in graph.adjacency.items():
             for v, eid, w in neighbors:
                 graph.reverse_adjacency.setdefault(v, []).append((u, eid, w))
+
+        if graph.nodes or graph.edges:
+            # Read in the same transaction as the graph. A missing, modified
+            # or legacy snapshot is never equivalent to zero restrictions.
+            doc = (await session.execute(text("SELECT rules FROM verified_car_policy"))).scalar_one_or_none()
+            graph.policy = CarPolicy(doc, {
+                e.id: (e.source_node_id, e.target_node_id) for e in graph.edges.values()
+            })
+            graph.index_roads(shapes)
 
         logger.info(
             "RoadGraph loaded: %d nodes (%d signal), %d edges, max_speed=%d km/h",
@@ -292,8 +342,7 @@ class RoadGraph:
         if weight_hours <= 0:
             return
         speed = self._crow_km(edge) / weight_hours
-        if speed > self._dynamic_speed_bound_kmh:
-            self._dynamic_speed_bound_kmh = speed
+        self._dynamic_speed_bound_kmh = max(self._dynamic_speed_bound_kmh, speed)
 
     def recompute_speed_bound(self) -> None:
         """Recompute the heuristic speed bound from current weights. Call after
@@ -502,26 +551,35 @@ def astar(
     if start_id not in graph.nodes or end_id not in graph.nodes:
         return None
 
+    turns = graph.frozen().turns or _UNRESTRICTED
     end_node = graph.nodes[end_id]
     speed_bound = graph.heuristic_speed_kmh()
+    # Removing a queue can make an edge faster than the live upper bound.
+    for eid, weight in (weight_overrides or {}).items():
+        if eid in graph.edges:
+            speed = graph._crow_km(graph.edges[eid]) / weight if weight > 0 else math.inf
+            speed_bound = max(speed_bound, speed)
 
     def h(node_id: int) -> float:
         n = graph.nodes[node_id]
         return haversine_km(n.latitude, n.longitude, end_node.latitude, end_node.longitude) / speed_bound
 
-    open_heap: list[tuple[float, int, int]] = []
+    # Arrivals at the same junction can have different legal successors. Only
+    # the relevant suffix of the approach (including via ways) is needed.
+    start = (start_id, 0)
     counter = 0
-    heapq.heappush(open_heap, (h(start_id), counter, start_id))
-
-    came_from: dict[int, tuple[int, int]] = {}
-    g_score: dict[int, float] = {start_id: 0.0}
+    open_heap = [(h(start_id), counter, 0.0, start)]
+    came_from: dict[tuple[int, int], tuple[tuple[int, int], int]] = {}
+    g_score = {start: 0.0}
 
     while open_heap:
-        _, _, current = heapq.heappop(open_heap)
+        _, _, current_g, state = heapq.heappop(open_heap)
+        if current_g != g_score[state]:
+            continue
+        current, prefix = state
         if current == end_id:
-            return _reconstruct(came_from, start_id, end_id, g_score[end_id])
+            return _reconstruct(came_from, start, state, current_g)
 
-        current_g = g_score[current]
         for nb, eid, base_w in graph.adjacency.get(current, []):
             neighbor = graph.nodes.get(nb)
             if neighbor is None:
@@ -529,31 +587,35 @@ def astar(
             # 9.3 — bbox check first to prune frontier.
             if search_box is not None and not search_box.contains(neighbor.latitude, neighbor.longitude):
                 continue
+            suffix = turns.advance(prefix, graph.physical(eid))
+            if suffix is None:
+                continue
+            successor = (nb, suffix)
             # 9.3b — signal penalty for has_signal nodes (skip end node).
             edge_weight = weight_overrides.get(eid, base_w) if weight_overrides else base_w
             penalty = SIGNAL_PENALTY_HR if (neighbor.has_signal and nb != end_id) else 0.0
             tentative = current_g + edge_weight + penalty
-            if tentative < g_score.get(nb, math.inf):
-                g_score[nb] = tentative
-                came_from[nb] = (current, eid)
+            if tentative < g_score.get(successor, math.inf):
+                g_score[successor] = tentative
+                came_from[successor] = (state, eid)
                 counter += 1
-                heapq.heappush(open_heap, (tentative + h(nb), counter, nb))
+                heapq.heappush(open_heap, (tentative + h(nb), counter, tentative, successor))
 
     return None
 
 
 def _reconstruct(
-    came_from: dict[int, tuple[int, int]],
-    start_id: int,
-    end_id: int,
+    came_from: dict[tuple[int, int], tuple[tuple[int, int], int]],
+    start: tuple[int, int],
+    end: tuple[int, int],
     total_cost: float,
 ) -> tuple[list[int], list[int], float]:
-    nodes: list[int] = [end_id]
+    nodes: list[int] = [end[0]]
     edges: list[int] = []
-    cur = end_id
-    while cur != start_id:
+    cur = end
+    while cur != start:
         prev, eid = came_from[cur]
-        nodes.append(prev)
+        nodes.append(prev[0])
         edges.append(eid)
         cur = prev
     nodes.reverse()
@@ -592,6 +654,7 @@ def find_top_k_routes(
     (live weights + signal waits — only the alternative-route multiplier is
     removed) and routes are sorted by it. Duplicate paths are filtered.
     """
+    graph = graph.frozen()
     overrides: dict[int, float] = {}
     results: list[tuple[list[int], list[int], float]] = []
     seen_edge_sets: set[tuple[int, ...]] = set()
@@ -609,7 +672,7 @@ def find_top_k_routes(
         # Real cost: same model as the search, without the top-K overrides.
         results.append((nodes, edges, route_cost_hours(graph, nodes, edges)))
 
-        for eid in edges:
+        for eid in set(edges):
             base_w = graph.get_weight(eid)
             overrides[eid] = overrides.get(eid, base_w) * penalty
 
@@ -726,7 +789,7 @@ async def _parking_for_destination(
         if await parking_data_fresh(session):
             return [], "none_nearby"
         return [], "unavailable"
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - parking is optional; never hide a valid route
         logger.warning("parking lookup failed: %s", type(exc).__name__)
         return [], "unavailable"
 
@@ -782,7 +845,7 @@ def _queue_cameras(
     geometries: dict[int, list[tuple[float, float]]], *, delayed_only: bool = False,
 ) -> list[dict]:
     cameras = []
-    for eid in dict.fromkeys(edges):
+    for eid, visits in Counter(edges).items():
         delay = snapshot.edges.get(eid)
         if delay is None:
             continue
@@ -795,7 +858,7 @@ def _queue_cameras(
             level = camera.traffic_level
             if delayed_only and level not in ("moderate", "heavy"):
                 continue
-            contribution = delay.penalty_hours if cid == delay.winner_id else 0.0
+            contribution = visits * delay.penalty_hours if cid == delay.winner_id else 0.0
             cameras.append({
                 "camera_id": cid, "name": camera.name,
                 "latitude": camera.latitude, "longitude": camera.longitude,
@@ -803,7 +866,7 @@ def _queue_cameras(
                 "consecutive_uncleared": camera.consecutive_uncleared,
                 "cycles": list(camera.cycles), "observed_at": camera.observed_at,
                 "snapshot_url": camera.snapshot_url,
-                "approach_edge_id": eid, "approach_coordinates": shape,
+                "approach_edge_id": graph.physical(eid), "approach_coordinates": shape,
                 "penalty_min": round(contribution * 60, 2),
                 "penalty_seconds": round(contribution * 3600, 3),
             })
@@ -831,7 +894,13 @@ async def plan_optimal_route(
     `user_id` is reserved for PersonalizedWeightProvider; Phase 1 ignores it.
     """
     from src.agents.queue_overlay import EMPTY_SNAPSHOT
-    from src.mcp_servers.routing_tool import QueueBaseline, RouteItem, RouteResponse, TimeBreakdown
+    from src.agents.road_snap import passes_camera, project_trip
+    from src.mcp_servers.routing_tool import (
+        QueueBaseline,
+        RouteItem,
+        RouteResponse,
+        TimeBreakdown,
+    )
 
     _ = user_id
 
@@ -848,45 +917,55 @@ async def plan_optimal_route(
                   "longitude within [-180, 180]",
         ).model_dump()
 
-    # Snap-with-reachability: pull top 5 candidates per endpoint, drop those
-    # farther than MAX_SNAP_DISTANCE_KM, and pick the first one that actually
-    # reaches into / out of the main graph.
-    reach_min = max(REACHABILITY_MIN_NODES_FLOOR, len(graph.nodes) // 1000)
-    skip_reach = len(graph.nodes) < reach_min
-
-    endpoints: list[int] = []
-    for label, lat, lng, direction in (
-        ("origin", origin_lat, origin_lng, "outgoing"),
-        ("destination", dest_lat, dest_lng, "incoming"),
-    ):
-        candidates = snap_to_graph(lat, lng, graph, return_top_n=SNAP_FALLBACK_CANDIDATES)
-        if not candidates:
-            return RouteResponse(
-                routes=[], error=f"could not snap {label} to graph",
-            ).model_dump()
-        near = [
-            c for c in candidates
-            if _node_distance_km(graph, c, lat, lng) <= MAX_SNAP_DISTANCE_KM
-        ]
-        if not near:
-            nearest_km = min(_node_distance_km(graph, c, lat, lng) for c in candidates)
-            return RouteResponse(
-                routes=[],
-                error=(
-                    f"{label} is outside the road network coverage (nearest road "
-                    f"{nearest_km:.1f} km away, limit {MAX_SNAP_DISTANCE_KM:.1f} km)"
-                ),
-            ).model_dump()
-        if skip_reach:
-            endpoints.append(near[0])
-        else:
-            endpoints.append(_pick_reachable_candidate(
-                graph, near, reach_min, direction=direction, coord=(lat, lng),
-            ))
-    start_id, end_id = endpoints
-
+    graph = graph.frozen()
     take_snapshot = getattr(weight_provider, "snapshot", None)
     snapshot = take_snapshot() if callable(take_snapshot) else EMPTY_SNAPSHOT
+    if graph.roads is not None:
+        pins = []
+        for label, point in (("origin", (origin_lat, origin_lng)), ("destination", (dest_lat, dest_lng))):
+            snap = graph.roads.nearest(graph, point, MAX_SNAP_DISTANCE_KM)
+            if snap is None:
+                return RouteResponse(
+                    routes=[], error=f"{label} is outside the open road network coverage "
+                                     f"(limit {MAX_SNAP_DISTANCE_KM:.1f} km)",
+                ).model_dump()
+            pins.append(snap)
+        graph, snapshot, start_id, end_id = project_trip(graph, snapshot, *pins)
+    else:
+        # Legacy, hand-built graphs have no geometry. All DB graphs are indexed.
+        reach_min = max(REACHABILITY_MIN_NODES_FLOOR, len(graph.nodes) // 1000)
+        skip_reach = len(graph.nodes) < reach_min
+
+        endpoints: list[int] = []
+        for label, lat, lng, direction in (
+            ("origin", origin_lat, origin_lng, "outgoing"),
+            ("destination", dest_lat, dest_lng, "incoming"),
+        ):
+            candidates = snap_to_graph(lat, lng, graph, return_top_n=SNAP_FALLBACK_CANDIDATES)
+            if not candidates:
+                return RouteResponse(
+                    routes=[], error=f"could not snap {label} to graph",
+                ).model_dump()
+            near = [
+                c for c in candidates
+                if _node_distance_km(graph, c, lat, lng) <= MAX_SNAP_DISTANCE_KM
+            ]
+            if not near:
+                nearest_km = min(_node_distance_km(graph, c, lat, lng) for c in candidates)
+                return RouteResponse(
+                    routes=[],
+                    error=(
+                        f"{label} is outside the road network coverage (nearest road "
+                        f"{nearest_km:.1f} km away, limit {MAX_SNAP_DISTANCE_KM:.1f} km)"
+                    ),
+                ).model_dump()
+            if skip_reach:
+                endpoints.append(near[0])
+            else:
+                endpoints.append(_pick_reachable_candidate(
+                    graph, near, reach_min, direction=direction, coord=(lat, lng),
+                ))
+        start_id, end_id = endpoints
     raw_routes: list[tuple[list[int], list[int], float]] = []
     for padding_ratio, min_padding_km in (
         (DEFAULT_PADDING_RATIO, DEFAULT_MIN_PADDING_KM),
@@ -929,7 +1008,7 @@ async def plan_optimal_route(
         timings.append((breakdown, round(queue_hours * 60, 2)))
 
     # Aggregate edges -> one DB query for speed cameras.
-    all_edge_ids = {eid for _, edges, _ in raw_routes for eid in edges}
+    all_edge_ids = {graph.physical(eid) for _, edges, _ in raw_routes for eid in edges}
     cameras_by_edge: dict[int, list[dict]] = {}
     if all_edge_ids:
         cam_rows = (
@@ -953,13 +1032,16 @@ async def plan_optimal_route(
         session, dest_lat, dest_lng,
     )
 
-    if original is not None:
-        all_edge_ids.update(original.edges)
-    try:
-        geometries = await load_edge_geometries(session, all_edge_ids)
-    except Exception as exc:
-        logger.warning("load_edge_geometries failed (%s); polylines fall back to nodes", exc)
-        geometries = {}
+    if graph.roads is not None:
+        geometries = graph.roads.shapes
+    else:
+        if original is not None:
+            all_edge_ids.update(original.edges)
+        try:
+            geometries = await load_edge_geometries(session, all_edge_ids)
+        except Exception as exc:  # noqa: BLE001 - optional drawing data for legacy fixtures
+            logger.warning("load_edge_geometries failed (%s); polylines fall back to nodes", exc)
+            geometries = {}
 
     routes_out: list[RouteItem] = []
     for idx, (nodes, edges, cost_hours) in enumerate(raw_routes):
@@ -972,16 +1054,17 @@ async def plan_optimal_route(
         cameras: list[dict] = []
         seen_cams: set[tuple[float, float]] = set()
         for eid in edges:
-            for cam in cameras_by_edge.get(eid, []):
+            for cam in cameras_by_edge.get(graph.physical(eid), []):
                 key = (cam["latitude"], cam["longitude"])
-                if key not in seen_cams:
+                if key not in seen_cams and passes_camera(graph, eid, cam):
                     seen_cams.add(key)
                     cameras.append(cam)
+        anchors = graph.anchors(nodes, edges)
         routes_out.append(
             RouteItem(
-                path=nodes,
-                edges=edges,
-                coordinates=_route_coordinates(graph, nodes),
+                path=anchors,
+                edges=[graph.physical(eid) for eid in edges],
+                coordinates=_route_coordinates(graph, anchors),
                 polyline=build_route_polyline(graph, nodes, edges, geometries),
                 road_names=road_names,
                 estimated_time_min=round(cost_hours * 60.0, 2),
@@ -998,8 +1081,8 @@ async def plan_optimal_route(
     baseline = None
     if original is not None:
         baseline = QueueBaseline(
-            edges=original.edges,
-            coordinates=_route_coordinates(graph, original.nodes),
+            edges=[graph.physical(eid) for eid in original.edges],
+            coordinates=_route_coordinates(graph, graph.anchors(original.nodes, original.edges)),
             polyline=build_route_polyline(graph, original.nodes, original.edges, geometries),
             estimated_time_min=round(original.cost_hours * 60, 2),
             estimated_time_min_without_queue=round((original.cost_hours - original.delay_hours) * 60, 2),
@@ -1086,7 +1169,7 @@ def build_route_polyline(
             continue
         src = graph.nodes.get(edge.source_node_id)
         tgt = graph.nodes.get(edge.target_node_id)
-        shape = geometries.get(eid)
+        shape = graph.clips.get(eid) or geometries.get(eid)
         if shape and src is not None:
             d_first = haversine_km(src.latitude, src.longitude, *shape[0])
             d_last = haversine_km(src.latitude, src.longitude, *shape[-1])

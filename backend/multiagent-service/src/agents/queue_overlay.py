@@ -56,6 +56,13 @@ def match_approaches(
     entries = {}
     for source_id, edge_id, _ in graph.reverse_adjacency.get(node_id, ()):
         source = graph.nodes[source_id]
+        if graph.roads is not None:
+            # A long curved way may start in a completely different direction.
+            # Match the approach at the stop line, skipping repeated vertices.
+            shape = graph.roads.shapes[edge_id]
+            previous = next((p for p in reversed(shape) if p != shape[-1]), None)
+            if previous is not None:
+                source = routing.GraphNode(source_id, *previous)
         if (source.latitude, source.longitude) == (target.latitude, target.longitude):
             continue  # coincident endpoints have no direction
         heading = _bearing(source, target)
@@ -78,7 +85,7 @@ class QueueSnapshot:
     cameras: Mapping[str, QueueEvent]
 
     def delay_hours(self, edge_ids: list[int]) -> float:
-        return math.fsum(self.edges[e].penalty_hours for e in set(edge_ids) if e in self.edges)
+        return math.fsum(self.edges[e].penalty_hours for e in edge_ids if e in self.edges)
 
 
 EMPTY_SNAPSHOT = QueueSnapshot(MappingProxyType({}), MappingProxyType({}))

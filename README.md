@@ -26,13 +26,13 @@ For running on a fresh machine. Builds all four application images, brings
 up the infra, seeds the Taipei road graph, and serves the SPA on
 <http://localhost:5173>.
 
-`data-init` restores the committed snapshot
-(`infra/data-init/seed/taipei-graph.dump`) in a few seconds. If the graph SQL,
-`osm2pgsql.style` or bbox changed since the snapshot was exported (or you set
-`FORCE_REBUILD=1`), it falls back to the full OSM pipeline: a ~320 MB
-Geofabrik download on first run, then about a minute of processing. After
-changing the graph SQL, refresh the snapshot with
-`bash infra/data-init/export-snapshot.sh` and commit it.
+`data-init` verifies the bundled Taipei road graph, passenger-car restrictions
+and VD stations together. On a source or recipe change (or `FORCE_REBUILD=1`)
+it rebuilds from the Taiwan OSM extract and the VD feed. A legacy node count
+is not sufficient: **back up the database and stop the old application before
+upgrading**. See [car graph migration, verification and rollback](references/car-routing-acceptance.md).
+The OSM-derived graph contains [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
+data, distributed under the ODbL.
 
 ```powershell
 # 1. Copy env template and fill in your DeepSeek key (TDX is optional).
@@ -69,7 +69,8 @@ also wipe the seeded DB and OSM cache).
 ### 1. Infra
 
 ```powershell
-docker compose -f infra/docker-compose.yml up -d timescaledb kafka zookeeper
+docker compose -f infra/docker-compose.yml up -d --build timescaledb redis kafka zookeeper kafka-init data-init
+docker compose -f infra/docker-compose.yml wait data-init
 ```
 
 ### 2. main-service (Kotlin)

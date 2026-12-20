@@ -83,6 +83,5 @@ run_osm2pgsql() {
 download_pbf
 run_osm2pgsql
 
-echo "[import_taipei_osm] done. Next: build graph with"
-echo "  docker compose -f infra/docker-compose.yml exec -T timescaledb \\"
-echo "    psql -U $DB_USER -d $DB_NAME -f /scripts/build_graph_from_osm.sql"
+echo "[import_taipei_osm] Legacy raw tables only. This is NOT a routable car graph."
+echo "For verified car routing: docker compose -f infra/docker-compose.yml run --build --rm -e FORCE_REBUILD=1 data-init"

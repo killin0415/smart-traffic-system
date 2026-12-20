@@ -550,6 +550,7 @@ async def test_road_graph_builds_reverse_adjacency():
             self.max_speed_kmh = max_speed_kmh
             self.oneway = oneway
             self.road_name = road_name
+            self.osm_way_id = self.geojson = None
 
     nodes = [_TN(1, 25.0, 121.500), _TN(2, 25.0, 121.510), _TN(3, 25.0, 121.520)]
     # New-model: non-oneway A↔B is two separate edges (101 fwd, 102 rev).
@@ -565,6 +566,10 @@ async def test_road_graph_builds_reverse_adjacency():
     def make_result(items):
         result = MagicMock()
         result.scalars.return_value.all.return_value = items
+        result.all.return_value = items
+        result.scalar_one_or_none.return_value = {
+            "version": 1, "inventory": [], "relations": [], "timed": [], "barriers": [],
+        }
         return result
 
     async def fake_execute(_query):

@@ -193,6 +193,9 @@ def _apply_schema(host: str, port: int) -> None:
         build_sql_raw = _BUILD_GRAPH_SQL.read_text(encoding="utf-8")
         build_sql = re.sub(r"^\s*\\echo[^\n]*\n", "", build_sql_raw, flags=re.MULTILINE)
         cur.execute(build_sql)
+        # The synthetic SQL graph deliberately contains no restriction relations.
+        cur.execute("""SELECT publish_car_policy('fixture','synthetic',
+            '{"version":1,"inventory":[],"relations":[],"timed":[],"barriers":[]}'::jsonb)""")
 
         # 4. A couple of synthetic vd_static + vd_reading rows so the weight
         #    provider has something to aggregate during rebuild().

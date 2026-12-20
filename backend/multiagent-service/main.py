@@ -45,8 +45,8 @@ async def lifespan(app: FastAPI):
     print("[Multiagent Service] Starting up...")
     print("=" * 50)
 
-    # Seed static data (road network is built offline via scripts/import_taipei_osm.sh
-    # + scripts/build_graph_from_osm.sql; lifespan only checks + warns if missing).
+    # data-init publishes the directed graph and policy together. RoadGraph
+    # verifies that publication before offering any route.
     async for session in get_session():
         await seed_speed_cameras(session)
         vd_count = (

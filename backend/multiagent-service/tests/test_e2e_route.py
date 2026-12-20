@@ -423,6 +423,16 @@ async def session_factory(_pg_container):
 
     # Seed synthetic Taipei-shaped fixture data.
     await _seed_fixture_data(factory)
+    # This fixture has no OSM manoeuvres. Publish this explicitly rather than
+    # falling back to an unrestricted graph whenever a real DB lacks metadata.
+    import asyncpg
+    conn = await asyncpg.connect(raw_url)
+    try:
+        await conn.execute((_INIT_DB_DIR / "07-car-routing.sql").read_text(encoding="utf-8"))
+        await conn.execute("""SELECT publish_car_policy('fixture','synthetic',
+            '{"version":1,"inventory":[],"relations":[],"timed":[],"barriers":[]}'::jsonb)""")
+    finally:
+        await conn.close()
 
     yield factory
 
