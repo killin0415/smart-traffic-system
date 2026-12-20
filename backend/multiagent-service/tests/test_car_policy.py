@@ -77,3 +77,33 @@ async def test_database_loader_never_serves_a_legacy_graph_without_verified_rule
     session = MagicMock(execute=AsyncMock(side_effect=[nodes, edges, invalid]))
     with pytest.raises(ValueError, match="data-init"):
         await RoadGraph.from_db(session)
+
+
+@pytest.mark.parametrize("bad", ["empty", "compiler", "bbox", "source_key", "source_hash", "recipe", "legacy"])
+def test_startup_rejects_nonmatching_publications(bad):
+    from src.road_rules.manifest import publication
+
+    doc, edges = setup()
+    doc["publication"] = publication("a" * 64, "b" * 64)
+    CarPolicy.published(doc, edges)
+    if bad == "legacy":
+        del doc["publication"]
+    elif bad == "empty":
+        doc.update(inventory=[], relations=[])
+    else:
+        doc["publication"][bad] = "0" * 64 if bad in {"compiler", "source_key"} else "different"
+    with pytest.raises(ValueError, match="data-init"):
+        CarPolicy.published(doc, edges)
+
+
+def test_source_url_is_not_persisted_in_inventory_and_must_match_configuration(monkeypatch):
+    from src.road_rules.manifest import publication
+
+    monkeypatch.setenv("PBF_URL", "https://example.invalid/private-taipei-pbf")
+    doc, edges = setup()
+    doc["publication"] = publication("a" * 64, "b" * 64)
+    assert "private-taipei" not in str(doc)
+    CarPolicy.published(doc, edges)
+    monkeypatch.delenv("PBF_URL")
+    with pytest.raises(ValueError, match="data-init"):
+        CarPolicy.published(doc, edges)

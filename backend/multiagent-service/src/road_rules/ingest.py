@@ -9,6 +9,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from .compiler import compile_policy
+from .manifest import publication
 from .osm_graph import build_graph, read_osm
 from .policy import CarPolicy
 
@@ -39,13 +40,16 @@ def _write(filename: Path, rows) -> None:
         csv.writer(f).writerows(rows)
 
 
-def prepare_files(roads: Path, inventory: Path, target: Path) -> None:
+def prepare_files(roads: Path, inventory: Path, target: Path, recipe: str, source_hash: str) -> None:
     source_ids = _inventory(inventory)
+    if not source_ids:
+        raise ValueError("empty restriction inventory; refusing to publish")
     with roads.open("rb") as f:
         graph = build_graph(read_osm(f))
     doc = compile_policy(graph, source_ids)
+    doc["publication"] = publication(recipe, source_hash)
     (target / "count").write_text(str(len(source_ids)), encoding="ascii")
-    CarPolicy(doc, {eid: (e.source, e.target) for eid, e in graph.edges.items()})
+    CarPolicy.published(doc, {eid: (e.source, e.target) for eid, e in graph.edges.items()})
     ids = {n: i for i, n in enumerate(sorted(graph.incoming.keys() | graph.outgoing.keys()), 1)}
     if not ids or not graph.edges:
         raise ValueError("empty car graph")

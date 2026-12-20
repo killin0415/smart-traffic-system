@@ -134,3 +134,34 @@ def test_reverse_only_via_does_not_quarantine_legal_straight_traffic_for_a_no_tu
                 {10: [1, 2], 20: [3, 2], 30: [3, 4], 50: [2, 6]})
     assert audit(g)[0]["status"] == "unreachable"
     assert not audit(g)[0]["bans"]
+
+
+def test_a_relation_with_a_via_branch_and_a_separate_direct_branch_protects_both():
+    # Shape of real relation 13549963: the first via applies only to one pair.
+    g = network([rel(members=[("w", 10, "from"), ("w", 20, "via"), ("w", 30, "to"),
+                              ("w", 50, "to"), ("w", 40, "from")])],
+                {10: [1, 2], 20: [2, 3], 30: [3, 4], 40: [5, 6], 50: [6, 7], 60: [6, 8]})
+    assert audit(g)[0]["status"] == "guarded"
+    assert bans(g) == {(1, 2, 3), (4, 5)}
+
+
+def test_second_incomplete_branch_cannot_hide_behind_an_already_matched_via():
+    # An additional 'from' and 'via' without a 'to', as in 7512765.
+    g = network([rel(members=[("w", 10, "from"), ("w", 20, "via"), ("w", 30, "to"),
+                              ("w", 40, "from"), ("w", 50, "via"), ("n", 7, "via")])],
+                {10: [1, 2], 20: [2, 3], 30: [3, 4], 40: [5, 6], 50: [6, 7], 60: [6, 8]})
+    assert audit(g)[0]["status"] == "guarded"
+    assert (1, 2, 3) in bans(g) and (4, 5) in bans(g)
+    assert (4, 6) not in bans(g)  # unrelated exit doesn't enter the known via
+
+
+@pytest.mark.parametrize("expression", [
+    " @ Mo-Fr 07:00-09:00", "no_left_turn", "no_left_turn @ ", "no_left_turn @ ()",
+    "no_left_turn @ Mo 08:00-09:00; @ Tu 08:00-09:00",
+])
+def test_malformed_applicable_conditional_must_not_be_exempt_or_silently_always_on(expression):
+    r = rel()
+    r.tags.clear()
+    r.tags.update({"type": "restriction", "restriction:conditional": expression})
+    with pytest.raises(ValueError, match="conditional"):
+        audit(network([r]))

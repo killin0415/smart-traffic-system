@@ -23,8 +23,9 @@ from src.agents.road_snap import project_trip
 from src.agents.routing import RoadGraph, astar, plan_optimal_route
 from src.agents.weight_provider import TaipeiWeightProvider
 from src.db import async_session, engine
-from src.road_rules.profile import allows_car, barrier_blocks, car_restriction
+from src.road_rules.profile import car_restriction
 from src.road_rules.schedule import TAIPEI
+from tests.audit_car_calendar import ALL, road, turn
 from tests.queue_samples import NOW, event
 
 MONDAY = datetime(2026, 12, 21, tzinfo=TAIPEI)
@@ -35,6 +36,13 @@ SAMPLES = {
     "east": (25.0329, 121.5637, 25.0479, 121.5778),
     "north": (25.052, 121.54, 25.076, 121.571),
     "nangang": (25.0427, 121.607, 25.053, 121.586),
+    "direct": (25.04055534, 121.54804781, 25.04056866, 121.54723619),
+    # Place both pins inside the approach/exit pair. A virtual connector
+    # must not permit the direct turn, nor disable an unrelated straight.
+    "left-zx": (25.04152607336298, 121.54568081316259, 25.0415874, 121.5461406),
+    "left-gl": (25.0385914, 121.49713885, 25.03851, 121.4971485),
+    "left-dh": (25.0415346, 121.5486164, 25.041462, 121.5487459),
+    "straight-dh": (25.0415346, 121.5486164, 25.04100629871031, 121.54861361399074),
     "gate": (25.0874, 121.525, 25.0984, 121.5492),
 }
 
@@ -70,88 +78,135 @@ async def check_movements(db, graph, doc):
     def successors(path):
         return [eid for _, eid, _ in graph.adjacency[graph.edges[path[-1]].target_node_id]]
 
-    checked = 0
+    checked = Counter()
+    by_id = {}
     for record in doc["relations"]:
-        if not record["reason"].startswith("directed movement"):
-            continue  # broken/ambiguous source data is separately tallied
+        kind, _ = turn(record["tags"])
+        rid = record["id"]
+        assert (kind is None) == (record["status"] == "exempt"), rid
+        assert not record["bans"] or set(record["bans"]) == {kind}, rid
+        if kind is None:
+            checked["exempt"] += 1
+            continue
         parts = defaultdict(list)
         for typ, ref, role in record["members"]:
             parts[role, typ].append(ref)
         via = parts["via", "w"]
-        junctions = {nodes[n] for n in parts["via", "n"]}
-        for kind, actual in record["bans"].items():
-            # Enumerate legal contiguous runs of each via ID by advancing
-            # through the ordered member list directly in the DB adjacency.
-            movements = set()
-            stack = [((eid,), 0) for wid in parts["from", "w"] for eid in by_way[wid]
-                     if not junctions or graph.edges[eid].target_node_id in junctions]
-            while stack:
-                path, count = stack.pop()
-                for eid in successors(path):
-                    edge = graph.edges[eid]
-                    if count == len(via) and edge.osm_way_id in parts["to", "w"]:
-                        entry = graph.edges[path[0]]
-                        if not via and entry.osm_way_id == edge.osm_way_id:
-                            back = (edge.target_node_id == entry.source_node_id and
-                                    forward[path[0]] != forward[eid])
-                            if back != kind.endswith("u_turn"):
-                                continue
-                        movements.add((*path, eid))
-                    if eid in path:
-                        continue
-                    if count < len(via) and via[count] == edge.osm_way_id:
-                        stack.append(((*path, eid), count + 1))
-                    if count and via[count - 1] == edge.osm_way_id and forward[eid] == forward[path[-1]]:
-                        stack.append(((*path, eid), count))
-            expected = movements
-            if kind.startswith("only_"):
-                prefixes = {p[:i] for p in movements for i in range(1, len(p) + 1)}
-                expected = {(*prefix, e) for prefix in prefixes - movements for e in successors(prefix)
-                            if (*prefix, e) not in prefixes}
-            assert set(map(tuple, actual)) == expected, (record["id"], kind, expected, actual)
-        checked += 1
-    print("Independently matched directed relations:", checked)
+        junctions = {nodes.get(n) for n in parts["via", "n"]}
+        entries, exits = parts["from", "w"], parts["to", "w"]
+        # A composite no_* relation may have a separate arm with no via or
+        # just a subset of the listed vias. Enumerate every connected arm,
+        # even if a different arm already has a published ban.
+        mixed = (kind.startswith("no_") and
+                 (len(junctions) > 1 or len(entries) > 1 and kind != "no_entry"
+                  or len(exits) > 1 and kind != "no_exit"))
+        movements = set()
+        stack = [((eid,), 0) for wid in entries for eid in by_way[wid]
+                 if via or not junctions or graph.edges[eid].target_node_id in junctions]
+        while stack:
+            path, count = stack.pop()
+            for eid in successors(path):
+                edge = graph.edges[eid]
+                if (mixed or count == len(via)) and edge.osm_way_id in exits:
+                    entry = graph.edges[path[0]]
+                    if len(path) == 1 and entry.osm_way_id == edge.osm_way_id:
+                        back = (edge.target_node_id == entry.source_node_id and
+                                forward[path[0]] != forward[eid])
+                        if back != kind.endswith("u_turn"):
+                            continue
+                    movements.add((*path, eid))
+                if eid in path:
+                    continue
+                for pos in range(count, len(via) if mixed else min(count + 1, len(via))):
+                    if via[pos] == edge.osm_way_id:
+                        stack.append(((*path, eid), pos + 1))
+                if count and via[count - 1] == edge.osm_way_id and forward[eid] == forward[path[-1]]:
+                    stack.append(((*path, eid), count))
+        expected = movements
+        if kind.startswith("only_"):
+            prefixes = {p[:i] for p in movements for i in range(1, len(p) + 1)}
+            expected = {(*prefix, e) for prefix in prefixes - movements for e in successors(prefix)
+                        if (*prefix, e) not in prefixes}
+        actual = set(map(tuple, record["bans"].get(kind, [])))
+        by_id[rid] = {tuple(graph.edges[e].osm_way_id for e in path) for path in actual}
+        assert expected <= actual, (rid, kind, expected - actual)
+        if record["reason"].startswith("directed movement"):
+            assert expected == actual and expected, (rid, kind, expected, actual)
+            checked["complete"] += 1
+        elif expected:
+            assert record["status"] == "guarded", rid
+            checked["composite or nonstandard"] += 1
+        elif actual:
+            assert record["status"] == "guarded" and not movements, rid
+            checked["quarantined"] += 1
+        else:
+            assert record["status"] == "unreachable", rid
+            checked["unreachable"] += 1
+    assert sum(checked.values()) == len(doc["inventory"])
+    # Known examples are identified by persistent source way IDs, not edge IDs.
+    assert (1530344847, 289609876) in by_id[13549963]
+    assert (52798060, 1012095402, 229842085) in by_id[13549963]
+    assert (324741385, 506322872) in by_id[7512765]
+    assert (324741385, 506322871) not in by_id[7512765]  # straight on Dunhua S Rd
+    assert (374332378, 374332374, 374332382) in by_id[5567747]
+    print("Topology and vehicle audit:", dict(checked))
 
 
 class Oracle:
-    """Use explicit tuples, not the production automaton or its suffix links."""
+    """Raw tag calendars and explicit tuples, not the production automaton."""
 
     def __init__(self, doc):
-        self.doc = doc
-        self.static = list(map(tuple, doc["barriers"]))
+        assert not doc["timed_barriers"], "new gate calendars need an independent check"
+        self.static = set(map(tuple, doc["barriers"]))
         self.timed = []
+        self.calendars = set()
         for row in doc["relations"]:
+            kind, mask = turn(row["tags"])
             rule = car_restriction(row["tags"])
+            assert rule.kinds == ({kind} if kind else set()), row["id"]
             if rule.window or rule.overrides:
-                self.timed.append((rule, row["bans"]))
+                self.calendars.add((rule, kind, mask))
             else:
-                for paths in row["bans"].values():
-                    self.static.extend(map(tuple, paths))
+                assert mask == (ALL if kind else 0), row["id"]
+            paths = set(map(tuple, row["bans"].get(kind, [])))
+            if mask == ALL:
+                self.static.update(paths)
+            else:
+                self.timed.append((mask, paths))
+        self.roads = {eid: road(tags, fwd) for eid, tags, fwd in doc["timed"]}
 
     def at(self, when):
-        blocked = set(self.static)
-        for rule, groups in self.timed:
-            for kind in rule.active_kinds(when):
-                blocked.update(map(tuple, groups.get(kind, ())))
-        for tags, movements in self.doc.get("timed_barriers", ()):
-            if barrier_blocks(tags, when):
-                blocked.update(map(tuple, movements))
-        closed = {eid for eid, tags, fwd in self.doc["timed"] if not allows_car(tags, fwd, when)}
-        return blocked, closed
+        minute = 1440 * when.weekday() + when.hour * 60 + when.minute
+        bit = 1 << minute
+        for rule, kind, mask in self.calendars:
+            assert rule.active_kinds(when) == ({kind} if mask & bit else set()), (when, rule)
+        blocked = self.static.copy()
+        for mask, paths in self.timed:
+            if mask & bit:
+                blocked.update(paths)
+        return blocked, {eid for eid, mask in self.roads.items() if mask & bit}
 
 
 def check_minutes(graph, oracle, weekly):
     minutes = range(7 * 1440) if weekly else (0, 419, 420, 539, 540, 1020, 1140, 8700)
-    tested = 0
+    tested = released = 0
+    timed = {p for _, paths in oracle.timed for p in paths}
     for minute in minutes:
         when = MONDAY + timedelta(minutes=minute)
         turns = graph.policy.at(when)
         blocked, closed = oracle.at(when)
-        assert turns.closed == closed, when
+        assert turns.closed == closed, (when, turns.closed ^ closed)
         for path in blocked:
             assert not turns.permits(path), (when, path)
+        for path in timed - blocked:
+            if closed.intersection(path):
+                continue
+            if any(path[i:j] in blocked for i in range(len(path)) for j in range(i + 2, len(path) + 1)):
+                continue  # an overlapping independent ban is still active
+            assert turns.permits(path), (when, path)
+            released += 1
         tested += len(blocked)
-    print("Minutes, explicit active path checks:", len(minutes), tested)
+    print("Minutes, active path and expired ban checks:", len(minutes), tested, released)
 
 
 def dijkstra(graph, start, end, blocked, closed):
@@ -200,6 +255,12 @@ async def check_trip(db, graph, provider, rules, name, coordinates):
         return
     assert result is not None and math.isclose(result[2], expected, abs_tol=1e-10)
     assert routes and routes[0]["estimated_time_min"] == round(expected * 60, 2), name
+    if name == "direct":
+        assert len(routes) == 1 and len(routes[0]["edges"]) == 1
+    if name.startswith("left-"):
+        assert all(len(item["edges"]) > 2 for item in routes)
+    if name == "straight-dh":
+        assert [graph.edges[e].osm_way_id for e in routes[0]["edges"]] == [324741385, 506322871]
     for item in routes:
         timing = item["time_breakdown"]
         assert timing["signal_seconds"] == timing["signal_count"] * 20

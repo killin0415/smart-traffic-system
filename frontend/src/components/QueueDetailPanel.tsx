@@ -69,9 +69,11 @@ function CycleTable({ cycles }: { cycles: QueueCycle[] }) {
   )
 }
 
-function contribution(camera: QueueCamera, delayed: QueueCamera[], scope: string) {
-  const seconds = cameraSeconds(camera)
-  if (!seconds && delayed.some((c) => sameApproach(c, camera))) {
+function contribution(visits: QueueCamera[], delayed: QueueCamera[], scope: string) {
+  const seconds = visits.reduce((total, camera) => total + cameraSeconds(camera), 0)
+  if (!seconds && visits.some((camera) => delayed.some((c) =>
+    c.cameraId !== camera.cameraId && sameApproach(c, camera)
+  ))) {
     return `${scope ? scope + '：' : ''}同路段採用其他鏡頭，未重複加時`
   }
   return `${scope}此鏡頭加時 ${formatSeconds(seconds)}`
@@ -102,10 +104,16 @@ export default function QueueDetailPanel() {
     (c.latitude === camera.latitude && c.longitude === camera.longitude)
   ))
   const otherDelay = delayed.some((c) => c.cameraId !== selected && sameApproach(c, camera))
-  const onRoute = route?.queueCameras?.some((c) => c.cameraId === selected)
+  // Markers are unique by camera, but the same camera can contribute on
+  // multiple approaches and a detour can revisit an approach.
+  const chosen = route?.queueCameras?.filter((c) => c.cameraId === selected) ?? []
   const comparison = current.queueBaseline
-  const original = comparison?.queueCameras?.find((c) => c.cameraId === selected)
-  const split = onRoute && original && !sameApproach(camera, original)
+  const original = comparison?.queueCameras?.filter((c) => c.cameraId === selected) ?? []
+  const split = chosen.length > 0 && original.length > 0 && (
+    chosen.length !== original.length || chosen.some((c, i) =>
+      !sameApproach(c, original[i]) || cameraSeconds(c) !== cameraSeconds(original[i])
+    )
+  )
   const detailed = !!current.routes[0].timeBreakdown
   const included = detailed ? '含 CCTV' : '含回堵'
   const minutes = (value: number) => detailed ? value.toFixed(2) : Math.round(value)
@@ -132,8 +140,8 @@ export default function QueueDetailPanel() {
           </div>
           {!inactive && camera.trafficLevel && (
             <div className="mt-1 text-xs font-medium tabular-nums">
-              <p>{contribution(camera, delayed, split ? '所選路線' : onRoute ? '' : '原路線')}</p>
-              {split && <p>{contribution(original, delayed, '原路線')}</p>}
+              {chosen.length > 0 && <p>{contribution(chosen, delayed, split ? '所選路線' : '')}</p>}
+              {(split || !chosen.length) && <p>{contribution(original, delayed, '原路線')}</p>}
             </div>
           )}
         </div>

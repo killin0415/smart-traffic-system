@@ -567,9 +567,8 @@ async def test_road_graph_builds_reverse_adjacency():
         result = MagicMock()
         result.scalars.return_value.all.return_value = items
         result.all.return_value = items
-        result.scalar_one_or_none.return_value = {
-            "version": 1, "inventory": [], "relations": [], "timed": [], "barriers": [],
-        }
+        from tests.car_fixture import fixture_policy
+        result.scalar_one_or_none.return_value = fixture_policy()
         return result
 
     async def fake_execute(_query):

@@ -11,7 +11,8 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # The HA image stores PGDATA here. Back up old containers BEFORE recreation.
+      - timescale_pgdata:/home/postgres/pgdata/data
       - ./init-db:/docker-entrypoint-initdb.d
       - ./../scripts:/scripts:ro
     healthcheck:
@@ -147,6 +148,8 @@ services:
       POSTGRES_PASSWORD: secret
       # 1 = ignore the shipped snapshot and run the full OSM pipeline.
       FORCE_REBUILD: ${FORCE_REBUILD:-0}
+      BBOX: ${BBOX:-121.45,24.96,121.67,25.21}
+      PBF_URL: ${PBF_URL:-}
     volumes:
       - osm_data:/data
     networks:
@@ -203,6 +206,8 @@ services:
       - ../.env
     environment:
       DATABASE_URL: postgresql+asyncpg://admin:secret@timescaledb:5432/traffic_data
+      BBOX: ${BBOX:-121.45,24.96,121.67,25.21}
+      PBF_URL: ${PBF_URL:-}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_SUBSCRIBE_TOPICS: chat.request,route.request,geocode.request,queue.event
       REDIS_URL: redis://redis:6379
@@ -247,7 +252,7 @@ services:
       - traffic-net
 
 volumes:
-  postgres_data:
+  timescale_pgdata:
   redis_data:
   es_data:
   osm_data:

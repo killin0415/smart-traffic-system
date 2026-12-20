@@ -310,7 +310,7 @@ class RoadGraph:
             # Read in the same transaction as the graph. A missing, modified
             # or legacy snapshot is never equivalent to zero restrictions.
             doc = (await session.execute(text("SELECT rules FROM verified_car_policy"))).scalar_one_or_none()
-            graph.policy = CarPolicy(doc, {
+            graph.policy = CarPolicy.published(doc, {
                 e.id: (e.source_node_id, e.target_node_id) for e in graph.edges.values()
             })
             graph.index_roads(shapes)
@@ -664,7 +664,7 @@ def find_top_k_routes(
         if result is None:
             break
         nodes, edges, _penalized_cost = result
-        edge_key = tuple(edges)
+        edge_key = tuple(graph.physical(eid) for eid in edges)
         if edge_key in seen_edge_sets:
             break
         seen_edge_sets.add(edge_key)
@@ -672,7 +672,11 @@ def find_top_k_routes(
         # Real cost: same model as the search, without the top-K overrides.
         results.append((nodes, edges, route_cost_hours(graph, nodes, edges)))
 
-        for eid in set(edges):
+        # The multiplier is per directed road, not per synthetic connector.
+        # Otherwise A* can evade it by driving past a pin and turning back.
+        used = set(edge_key)
+        aliases = {eid for eid, physical in graph.actual_ids.items() if physical in used}
+        for eid in used | aliases:
             base_w = graph.get_weight(eid)
             overrides[eid] = overrides.get(eid, base_w) * penalty
 

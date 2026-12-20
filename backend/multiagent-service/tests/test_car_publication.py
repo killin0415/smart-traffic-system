@@ -5,6 +5,8 @@ import psycopg2
 import pytest
 from testcontainers.postgres import PostgresContainer
 
+from tests.car_fixture import fixture_args
+
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA = ROOT / "infra/init-db"
 SCRIPTS = ROOT / "scripts"
@@ -35,9 +37,8 @@ def seed(cur):
         WHERE a.id=1 AND b.id=2;
         INSERT INTO vd_static(vdid,latitude,longitude) VALUES ('existing',25,121);
         INSERT INTO speed_camera(id,latitude,longitude,speed_limit,nearest_edge_id) VALUES (20,25,121,50,5);
-        SELECT publish_car_policy('test-recipe','test-source',
-          '{"version":1,"inventory":[],"relations":[],"timed":[],"barriers":[]}'::jsonb);
     """)
+    cur.execute("SELECT publish_car_policy(%s,%s,%s::jsonb)", fixture_args())
 
 
 @pytest.mark.parametrize("damage", [
@@ -46,6 +47,7 @@ def seed(cur):
     "UPDATE traffic_car_policy SET source_hash='other-source'",
     "UPDATE traffic_edge SET target_node_id=1",
     "UPDATE traffic_node SET has_signal=TRUE",
+    "UPDATE vd_static SET snapped_road_class='wrong'",
 ])
 def test_changed_rule_or_topology_invalidates_publication_even_with_same_counts(db, damage):
     try:
@@ -85,23 +87,44 @@ def test_upgrade_rebinds_existing_camera_or_rolls_back_whole_import(db):
             cur.execute((SCRIPTS / "car_rebind.sql").read_text(encoding="utf-8"))
             cur.execute("SELECT id, nearest_edge_id FROM speed_camera")
             assert cur.fetchall() == [(20, 15)]
+            cur.execute("ROLLBACK TO SAVEPOINT old_graph")
+            cur.execute("SELECT id, nearest_edge_id FROM speed_camera")
+            assert cur.fetchall() == [(20, 5)]
+            cur.execute("SELECT vdid FROM vd_static")
+            assert cur.fetchall() == [("existing",)]
+            cur.execute("SELECT count(*) FROM verified_car_policy")
+            assert cur.fetchone() == (1,)
+    finally:
+        db.rollback()
+
+
+def test_policy_cannot_be_rebound_to_another_graph(db):
+    try:
+        with db.cursor() as cur:
+            seed(cur)
+            cur.execute("""UPDATE traffic_edge SET target_node_id=1;
+                UPDATE traffic_car_policy SET graph_hash=car_graph_hash()""")
+            cur.execute("SELECT count(*) FROM verified_car_policy")
+            assert cur.fetchone() == (0,)
     finally:
         db.rollback()
 
 
 @pytest.mark.parametrize("changes", [
-    """UPDATE traffic_edge SET target_node_id=1;
-       UPDATE traffic_car_policy SET graph_hash=car_graph_hash()""",
-    """DELETE FROM traffic_car_policy; SELECT publish_car_policy('r','s',
-       '{"version":1,"inventory":[7],"relations":[{"id":8}],"barriers":[],"timed":[]}')""",
-    """DELETE FROM traffic_car_policy; SELECT publish_car_policy('r','s',
-       '{"version":1,"inventory":[],"relations":[],"barriers":[[5,5]],"timed":[]}')""",
+    """rules = rules || '{"inventory":[8]}'""",
+    """rules = rules || '{"barriers":[[5,5]]}'""",
+    """rules = rules || '{"inventory":[],"relations":[]}'""",
+    """rules = rules - 'publication'""",
+    """recipe = repeat('f',64)""",
+    """source_hash = repeat('0',64)""",
 ])
-def test_policy_cannot_be_rebound_to_another_graph_or_publish_invalid_paths(db, changes):
+def test_rehash_cannot_publish_invalid_paths_empty_inventory_or_wrong_source(db, changes):
     try:
         with db.cursor() as cur:
             seed(cur)
-            cur.execute(changes)
+            cur.execute("UPDATE traffic_car_policy SET " + changes)
+            cur.execute("""UPDATE traffic_car_policy
+                SET policy_hash=car_policy_hash(recipe,source_hash,graph_hash,rules)""")
             cur.execute("SELECT count(*) FROM verified_car_policy")
             assert cur.fetchone() == (0,)
     finally:

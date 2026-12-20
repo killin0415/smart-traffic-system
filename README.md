@@ -30,7 +30,9 @@ up the infra, seeds the Taipei road graph, and serves the SPA on
 and VD stations together. On a source or recipe change (or `FORCE_REBUILD=1`)
 it rebuilds from the Taiwan OSM extract and the VD feed. A legacy node count
 is not sufficient: **back up the database and stop the old application before
-upgrading**. See [car graph migration, verification and rollback](references/car-routing-acceptance.md).
+upgrading**. The legacy volume did not cover the HA image's actual data
+directory. **Do not run `down` or re-create the old database container before
+backing it up and testing the restore.** See the [upgrade guide](references/car-routing-acceptance.md#部署升級與回滾).
 The OSM-derived graph contains [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 data, distributed under the ODbL.
 

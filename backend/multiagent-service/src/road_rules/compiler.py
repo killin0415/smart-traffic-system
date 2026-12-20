@@ -40,11 +40,15 @@ def _follow(graph: CarGraph, path: Path, way: int):
 
 
 def _movements(graph: CarGraph, sources: set[int], targets: set[int],
-               via: list[int], junctions: set[int], kind: str) -> set[Path]:
+               via: list[int], junctions: set[int], kind: str, *, branches: bool = False) -> set[Path]:
     paths = {(e,) for way in sources for e in graph.by_way.get(way, ())
              if via or not junctions or graph.edges[e].target in junctions}
     for way in via:
-        paths = {extended for p in paths for extended in _follow(graph, p, way)}
+        extended = {q for p in paths for q in _follow(graph, p, way)}
+        # Some malformed relations combine independent movements. A via
+        # belonging to branch A must not erase branch B's direct turn.
+        # Keep all connected ordered subsequences only for composite bans.
+        paths = paths | extended if branches else extended
     complete = set()
     for path in paths:
         first, last = graph.edges[path[0]], graph.edges[path[-1]]
@@ -52,7 +56,7 @@ def _movements(graph: CarGraph, sources: set[int], targets: set[int],
             exit_ = graph.edges[eid]
             if exit_.way not in targets:
                 continue
-            if not via and first.way == exit_.way:
+            if len(path) == 1 and first.way == exit_.way:
                 reverse = first.nodes == exit_.nodes[::-1]
                 if reverse != kind.endswith("u_turn"):
                     continue
@@ -80,7 +84,7 @@ def _guard(graph: CarGraph, sources: set[int], targets: set[int], via: list[int]
     incoming = {e for w in sources for e in graph.by_way.get(w, ())}
     outgoing = {e for w in targets for e in graph.by_way.get(w, ())}
     points = set(junctions)
-    via_edges = graph.by_way.get(via[0], ()) if via else ()
+    via_edges = {e for w in via for e in graph.by_way.get(w, ())}
     for e in via_edges:
         points.update((graph.edges[e].source, graph.edges[e].target))
     if not points:
@@ -107,6 +111,10 @@ def _guard(graph: CarGraph, sources: set[int], targets: set[int], via: list[int]
         outs = set(graph.outgoing.get(n, ()))
         if approaches:
             ins.intersection_update(approaches)
+            # Even with a missing exit, a surviving via still distinguishes
+            # the prohibited branch from traffic going straight past it.
+            if not only and outs & via_edges:
+                outs.intersection_update(via_edges)
         elif not only:
             if via_edges:
                 outs.intersection_update(via_edges)
@@ -124,28 +132,30 @@ def _compile_kind(graph: CarGraph, rel: Relation, kind: str) -> tuple[str, str, 
     via = [w for t, w, role in rel.members if t == "w" and role == "via"]
     nodes = {n for t, n, role in rel.members if t == "n" and role == "via"}
     only = kind.startswith("only_")
+    composite = (len(nodes) > 1 or len(sources) > 1 and kind != "no_entry"
+                 or len(targets) > 1 and kind != "no_exit")
     if not rel.members:
         raise ValueError(f"relation {rel.id} has no identifiable members")
 
     if sources and not any(graph.by_way.get(w) for w in sources):
         return "unreachable", "approach not in car graph", set()
     if not only and ((targets and not any(graph.by_way.get(w) for w in targets))
-                     or any(not graph.by_way.get(w) for w in via)):
+                     or not composite and any(not graph.by_way.get(w) for w in via)):
         return "unreachable", "prohibited exit or via not in car graph", set()
 
-    paths = _movements(graph, sources, targets, via, nodes, kind)
+    paths = _movements(graph, sources, targets, via, nodes, kind, branches=composite and not only)
     if paths:
         blocked = _forbid_other_exits(graph, paths) if only else paths
-        if only and len(sources) > 1:
-            # An invalid extra approach cannot inherit another approach's exits.
+        if composite and len(sources) > 1:
+            # Match every approach, even when only one branch is complete.
+            # Include later via members in the quarantine of incomplete arms.
             unmatched = sources - {graph.edges[p[0]].way for p in paths}
-            if unmatched:
-                blocked.update(_guard(graph, unmatched, targets, via, nodes, only, kind))
+            for way in unmatched:
+                if graph.by_way.get(way):
+                    blocked.update(_guard(graph, {way}, targets, via, nodes, only, kind))
         if not blocked:
             return "unreachable", "only permitted exits exist", set()
-        if (bool(via) == bool(nodes) or len(nodes) > 1
-                or len(sources) > 1 and kind != "no_entry"
-                or len(targets) > 1 and kind != "no_exit"):
+        if bool(via) == bool(nodes) or composite:
             return "guarded", "nonstandard members matched by connectivity", blocked
         return "exact", "directed movement", blocked
 

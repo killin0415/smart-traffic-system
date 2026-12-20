@@ -7,6 +7,7 @@ from datetime import datetime
 from itertools import pairwise
 
 from .compiler import KINDS
+from .manifest import publication
 from .profile import allows_car, barrier_blocks, car_restriction
 from .schedule import TAIPEI
 
@@ -64,6 +65,15 @@ class TurnIndex:
 
 class CarPolicy:
     """The SQL publication checksum also binds this document to the entire graph."""
+
+    @classmethod
+    def published(cls, doc: dict | None, endpoints: Mapping[int, tuple[int, int]]) -> CarPolicy:
+        """In-memory test graphs may be empty; production publications may not."""
+        stamp = doc.get("publication") if isinstance(doc, dict) else None
+        if (not isinstance(stamp, dict) or not doc.get("inventory")
+                or stamp != publication(stamp.get("recipe"), stamp.get("source_hash"))):
+            raise ValueError("missing or incompatible car policy, source or region; run data-init")
+        return cls(doc, endpoints)
 
     def __init__(self, doc: dict, endpoints: Mapping[int, tuple[int, int]]):
         if not isinstance(doc, dict) or doc.get("version") != 1:

@@ -211,3 +211,14 @@ def test_queue_direction_uses_last_segment_not_the_chord_of_a_curved_road():
     g.index_roads({10: [A, (24.9998, 121.5), B, B]})
     assert set(match_approaches(g, *B, 0)[1]) == {10}
     assert not match_approaches(g, *B, 90)[1]
+
+
+@pytest.mark.asyncio
+async def test_top_k_penalises_the_real_road_not_just_a_direct_fragment(session):
+    g = network({1: A, 2: B}, {10: (1, 2, 100), 11: (2, 1, 100)})
+    g.index_roads({})
+    result = await plan(session, g, (25, 121.4981), (25, 121.4999), k=3)
+    # A negative-ID-only penalty used to suggest two immediate U-turns on
+    # the very same street, including one past the destination and back.
+    assert [r["edges"] for r in result["routes"]] == [[10]]
+    assert result["routes"][0]["time_breakdown"]["driving_seconds"] == 90

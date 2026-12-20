@@ -9,7 +9,7 @@ export function routeShape(
 ): [number, number][] {
   if (!route) return []
   const shape =
-    route.polyline && route.polyline.length > 1
+    route.polyline && (route.polyline.length > 1 || route.coordinates.length === 0)
       ? route.polyline
       : route.coordinates
   return shape.map(([lat, lng]) => [lat, lng] as [number, number])

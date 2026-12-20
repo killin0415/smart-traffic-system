@@ -119,3 +119,55 @@ def test_legacy_and_conditional_turns(tags, at8, at11):
 ])
 def test_holidays_are_indeterminate_only_when_they_could_change_the_result(expr, day, hour, result):
     assert schedule_matches(expr, at(day, hour)) is result
+
+
+def test_a_vehicle_specific_conditional_does_not_erase_the_general_rule_outside_its_window():
+    rule = car_restriction({"restriction:conditional": "no_left_turn @ (Mo-Fr 07:00-10:00)",
+                            "restriction:motorcar:conditional": "none @ (Mo-Fr 08:00-09:00)"})
+    assert rule.kinds == {"no_left_turn"}
+    assert rule.active_kinds(at(hour=7)) == {"no_left_turn"}
+    assert not rule.active_kinds(at(hour=8))
+    assert rule.active_kinds(at(hour=9)) == {"no_left_turn"}
+    assert not rule.active_kinds(at(hour=10))
+
+
+@pytest.mark.parametrize("case,allowed", [
+    ({"name": "橋下機車專用道"}, False),
+    ({"name:en": "Motorcycle only"}, False),
+    ({"name": "大橋機慢車專用道"}, False),
+    ({"name": "公車專用道"}, False),
+    ({"name": "幹道大客車專用道", "highway": "primary"}, False),
+    ({"name": "計程車及復康巴士專用道"}, False),
+    ({"name": "地下停車場入口"}, False),
+    ({"name": "停車場出口匝道", "highway": "trunk_link"}, False),
+    ({"name": "社區停車場"}, False),
+    ({"name": "停車場路", "highway": "residential"}, True),
+    ({"name": "汽車出入口/機車出口"}, False),
+    ({"bus": "designated", "emergency": "designated"}, False),
+    ({"motorcycle": "designated"}, False),
+    ({"motorcycle": "designated", "motorcar": "designated"}, True),
+    ({"motorcycle": "designated", "highway": "secondary_link"}, True),
+    ({"motorcar:lanes": "no|no"}, False),
+    ({"motor_vehicle:lanes:forward": "no|private"}, False),
+    ({"motor_vehicle:lanes:backward": "no|private"}, True),
+    ({"access:lanes:forward": "||no"}, True),
+    ({"motorcar": "yes", "access:lanes": "no|no"}, True),
+    ({"access:lanes": "no|no", "motorcar:lanes": "no|yes"}, True),
+    ({"name": "左轉專用道"}, True),
+    ({"motorcycle": "yes", "name": "汽機車共用道"}, True),
+    ({"motorcar": "yes|yes|yes"}, True),
+    ({"motorcar": "no|no"}, False),
+    ({"motor_vehicle": "|||no"}, False),
+])
+def test_conservative_special_use_and_lane_shaped_access_values(case, allowed):
+    assert allows_car({"highway": "service", **case}, True, at()) is allowed
+
+
+@pytest.mark.parametrize("barrier", [
+    "motorcycle_barrier", "kissing_gate", "wicket_gate", "sliding_gate", "spikes", "yes",
+])
+def test_unconfirmed_physical_access_is_not_a_public_car_shortcut(barrier):
+    assert barrier_blocks({"barrier": barrier})
+    assert barrier_blocks({"barrier": "gate", "locked": "yes", "vehicle": "designated"})
+    assert not barrier_blocks({"barrier": "toll_booth"})
+    assert not barrier_blocks({"barrier": "entrance"})

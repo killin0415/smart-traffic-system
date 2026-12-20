@@ -35,4 +35,3 @@ ANALYZE traffic_edge;
 
 CREATE TEMP TABLE _policy (rules jsonb NOT NULL) ON COMMIT DROP;
 \copy _policy FROM 'policy.csv' CSV
-SELECT publish_car_policy(:'recipe', :'source_hash', rules) FROM _policy;

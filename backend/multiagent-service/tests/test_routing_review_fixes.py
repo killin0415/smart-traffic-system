@@ -298,9 +298,8 @@ async def test_from_db_skips_edges_private_cars_cannot_use():
         result = MagicMock()
         result.scalars.return_value.all.return_value = nodes if calls["n"] == 1 else edges
         result.all.return_value = edges
-        result.scalar_one_or_none.return_value = {
-            "version": 1, "inventory": [], "relations": [], "timed": [], "barriers": [],
-        }
+        from tests.car_fixture import fixture_policy
+        result.scalar_one_or_none.return_value = fixture_policy()
         return result
 
     session = MagicMock()

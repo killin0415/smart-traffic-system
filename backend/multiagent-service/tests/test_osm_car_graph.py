@@ -86,3 +86,14 @@ def test_node_access_hours_and_non_car_conditions_are_not_permanent_bans():
     assert not policy.at(at()).permits([1, 2])
     assert policy.at(at(hour=11)).permits([1, 2])
     assert doc["timed"] == []
+
+
+def test_isolated_signal_is_not_lost_inside_a_long_way_or_duplicated_next_to_a_junction():
+    g = graph_from_xml("""
+      <node id="1" lat="25" lon="121.498"/>
+      <node id="2" lat="25" lon="121.499"><tag k="highway" v="traffic_signals"/></node>
+      <node id="3" lat="25" lon="121.49995"><tag k="highway" v="traffic_signals"/></node>
+      <node id="4" lat="25" lon="121.5"/>
+      <way id="7"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/>
+        <tag k="highway" v="secondary"/><tag k="oneway" v="yes"/></way>""")
+    assert [e.nodes for e in g.edges.values()] == [(1, 2), (2, 3, 4)]

@@ -5,6 +5,7 @@ and its full ordered node list until the policy and geometry are persisted.
 """
 from __future__ import annotations
 
+import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import BinaryIO
@@ -36,6 +37,7 @@ class MapData:
     barriers: set[int] = field(default_factory=set)
     timed_barriers: dict[int, dict[str, str]] = field(default_factory=dict)
     signals: set[Point] = field(default_factory=set)
+    signal_nodes: set[int] = field(default_factory=set)
     relations: list[Relation] = field(default_factory=list)
 
 
@@ -85,6 +87,7 @@ def read_osm(stream: BinaryIO) -> MapData:
             data.points[ident] = point
             if tags.get("highway") == "traffic_signals":
                 data.signals.add(point)
+                data.signal_nodes.add(ident)
             if tags and barrier_blocks(tags):
                 if timed_access(tags):
                     data.timed_barriers[ident] = tags
@@ -118,6 +121,27 @@ def _parts(refs: tuple[int, ...], cuts: set[int]):
         start = i
 
 
+def _preserve_signals(data: MapData, refs: tuple[int, ...], cuts: set[int]):
+    """Retain mid-block signals otherwise outside the importer's 30 m match.
+
+    Suppress an extra cut next to an existing endpoint. Only the actual OSM
+    signal node, never an unrelated point at the same coordinates, can split.
+    """
+    for part in _parts(refs, cuts):
+        start = 0
+        for i, nid in enumerate(part[1:-1], 1):
+            if nid not in data.signal_nodes:
+                continue
+            lat, lon = data.points[nid]
+            metres = 111_320 * math.cos(math.radians(lat))
+            if any(math.hypot((y - lat) * 110_800, (x - lon) * metres) <= 30
+                   for y, x in (data.points[part[start]], data.points[part[-1]])):
+                continue
+            yield part[start:i + 1]
+            start = i
+        yield part[start:]
+
+
 def build_graph(data: MapData) -> CarGraph:
     graph = CarGraph(**vars(data))
     directions = {}
@@ -135,7 +159,7 @@ def build_graph(data: MapData) -> CarGraph:
         if any(n not in graph.points for n in way.nodes):
             raise ValueError(f"incomplete car way {wid}; use complete_ways")
         timed = timed_access(way.tags)
-        for part in _parts(way.nodes, cuts):
+        for part in _preserve_signals(data, way.nodes, cuts):
             if all(graph.points[n] == graph.points[part[0]] for n in part):
                 continue  # collapsed, not a movement
             for forward in allowed:

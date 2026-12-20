@@ -5,6 +5,7 @@ set -euo pipefail
 export LC_ALL=C
 {
     echo "bbox=$1"
+    printf %s "${PBF_URL:-}" | sha256sum | cut -d' ' -f1
     for f in scripts/car_*.sql scripts/{load_car_graph,car_recipe}.sh \
              scripts/{build_car_graph,seed_vd_static}.py scripts/post_build_snap_vd.sql \
              infra/init-db/{06-default-maxspeed-fn,07-car-routing}.sql \

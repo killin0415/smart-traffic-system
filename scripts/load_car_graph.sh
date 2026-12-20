@@ -26,8 +26,6 @@ work=$(mktemp -d)
 trap 'rm -f -- "$work"/*; rmdir "$work"' EXIT
 fast=0
 nodes=0 edges=0 vd=0 inventory=0
-min_rules=0
-if [[ "$bbox" == "$default_bbox" ]]; then min_rules=1; fi
 source_hash=""
 if [[ -s "$pbf" ]]; then source_hash=$(hash "$pbf"); fi
 if [[ "${FORCE_REBUILD:-0}" != 1 ]]; then
@@ -42,7 +40,7 @@ if [[ "${FORCE_REBUILD:-0}" != 1 ]]; then
         edges=$(field edges)
         vd=$(field vd_static)
         [[ "$nodes" =~ ^[1-9][0-9]*$ && "$edges" =~ ^[1-9][0-9]*$ &&
-           "$vd" =~ ^[1-9][0-9]*$ && "$inventory" =~ ^(0|[1-9][0-9]*)$ ]] ||
+           "$vd" =~ ^[1-9][0-9]*$ && "$inventory" =~ ^[1-9][0-9]*$ ]] ||
             { echo "Damaged car snapshot metadata" >&2; exit 1; }
         fast=1
     fi
@@ -51,7 +49,7 @@ if [[ "${FORCE_REBUILD:-0}" != 1 ]]; then
        [[ "$(q "SELECT to_regclass('public.verified_car_policy') IS NOT NULL")" == t ]] &&
        [[ "$(q "SELECT count(*) FROM verified_car_policy
            WHERE recipe='$recipe' AND source_hash='$source_hash'
-           AND jsonb_array_length(rules->'inventory') >= $min_rules
+           AND jsonb_array_length(rules->'inventory') > 0
            AND ($fast = 0 OR jsonb_array_length(rules->'inventory') = $inventory)
            AND (SELECT count(*) FROM traffic_node) >= $minimum
            AND EXISTS(SELECT 1 FROM vd_static)
@@ -85,11 +83,11 @@ else
     osmium tags-filter "$work/region.osm.pbf" w/highway n/highway=traffic_signals \
         'r/type=restriction*' 'r/restriction*' -o "$work/roads.osm" -f osm,add_metadata=false
     PYTHONPATH=/app/backend/multiagent-service uv run --no-project --offline \
-        python -m scripts.build_car_graph "$work"
+        python -m scripts.build_car_graph "$work" "$recipe" "$source_hash"
     inventory=$(cat "$work/count")
-    inputs=(-f "$scripts/car_import.sql" -f "$scripts/post_build_snap_vd.sql")
+    inputs=(-f "$scripts/car_import.sql" -f "$scripts/post_build_snap_vd.sql" -f "$scripts/car_publish.sql")
 fi
-[[ "$inventory" =~ ^[0-9]+$ && "$inventory" -ge "$min_rules" ]] ||
+[[ "$inventory" =~ ^[1-9][0-9]*$ ]] ||
     { echo "Invalid restriction inventory" >&2; exit 1; }
 # Include migrations in the publication transaction so even an older usable
 # policy remains readable if decoding, re-binding or verification fails.

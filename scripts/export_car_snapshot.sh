@@ -14,7 +14,8 @@ manifest() {
 }
 before=$(manifest)
 IFS='|' read -r source inventory nodes edges vd <<< "$before"
-if [[ ! "$source" =~ ^[0-9a-f]{64}$ || "$nodes" -lt 1000 || "$edges" -lt 1 || "$vd" -lt 1 ]]; then
+if [[ ! "$source" =~ ^[0-9a-f]{64}$ || "$inventory" -lt 1 || "$nodes" -lt 1000 ||
+      "$edges" -lt 1 || "$vd" -lt 1 ]]; then
     echo "Missing, incomplete, or out-of-date car graph. Run data-init before export." >&2
     exit 1
 fi

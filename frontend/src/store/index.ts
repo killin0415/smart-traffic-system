@@ -148,7 +148,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const firstRoute = route.routes[0]
     const coords = routeShape(firstRoute ?? null)
-    if (options.anchorMarkers && coords.length >= 2) {
+    if (options.anchorMarkers && coords.length > 0) {
       const first: [number, number] = [coords[0][0], coords[0][1]]
       const lastPoint = coords[coords.length - 1]
       const last: [number, number] = [lastPoint[0], lastPoint[1]]

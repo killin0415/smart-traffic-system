@@ -26,9 +26,9 @@ def test_build_inputs_preserve_ids_direction_geometry_and_inventory(tmp_path):
         <tag k="highway" v="residential"/></way>"""
     roads.write_text(f"<osm>{streets}</osm>")
     with pytest.raises(ValueError, match="inventory"):
-        prepare_files(roads, raw, tmp_path)
+        prepare_files(roads, raw, tmp_path, "a" * 64, "b" * 64)
     roads.write_text(f"<osm>{streets}{rel}</osm>")
-    prepare_files(roads, raw, tmp_path)
+    prepare_files(roads, raw, tmp_path, "a" * 64, "b" * 64)
     with (tmp_path / "edges.csv").open(encoding="utf-8") as f:
         edges = list(csv.reader(f))
     assert len(edges) == 3
@@ -38,4 +38,13 @@ def test_build_inputs_preserve_ids_direction_geometry_and_inventory(tmp_path):
     with (tmp_path / "policy.csv").open(encoding="utf-8") as f:
         doc = json.loads(next(csv.reader(f))[0])
     assert doc["inventory"] == [8700000000]
+    assert doc["publication"]["source_hash"] == "b" * 64
     assert doc["relations"][0]["bans"] == {"no_left_turn": [[1, 2]]}
+
+
+def test_reject_empty_inventory_even_for_nondefault_region(tmp_path, monkeypatch):
+    monkeypatch.setenv("BBOX", "121.450,24.960,121.670,25.210")
+    raw = tmp_path / "inventory.osm"
+    raw.write_text("<osm/>")
+    with pytest.raises(ValueError, match="empty restriction inventory"):
+        prepare_files(raw, raw, tmp_path, "a" * 64, "b" * 64)

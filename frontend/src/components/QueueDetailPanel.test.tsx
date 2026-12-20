@@ -159,3 +159,32 @@ it('renders nothing after the selected camera disappears', () => {
   act(() => state().setSelectedQueueCameraId('missing'))
   expect(container).toBeEmptyDOMElement()
 })
+
+it('sums one camera across different approaches on the selected route', () => {
+  const a = camera({ approachEdgeId: 2, trafficLevel: 'moderate', penaltySeconds: 30 })
+  const b = camera({ ...a, approachEdgeId: 5 })
+  open({ routes: [route({ queueCameras: [a, b] })] })
+  expect(screen.getByText('此鏡頭加時 60 秒')).toBeInTheDocument()
+  expect(screen.getAllByRole('img')).toHaveLength(1)
+})
+
+it('distinguishes a repeated charge on the same approach in the comparison', () => {
+  const a = camera({ approachEdgeId: 2, trafficLevel: 'moderate', penaltySeconds: 30 })
+  open({
+    routes: [route({ queueCameras: [a] })],
+    queueBaseline: baseline({ queueCameras: [camera({ ...a, penaltySeconds: 60 })] }),
+  })
+  expect(screen.getByText('所選路線此鏡頭加時 30 秒')).toBeInTheDocument()
+  expect(screen.getByText('原路線此鏡頭加時 60 秒')).toBeInTheDocument()
+})
+
+it('matches repeated approaches one for one even with the same number of observations', () => {
+  const a = camera({ approachEdgeId: 2, trafficLevel: 'moderate', penaltySeconds: 30 })
+  const b = camera({ ...a, approachEdgeId: 5, penaltySeconds: 0 })
+  open({
+    routes: [route({ queueCameras: [a, a] })],
+    queueBaseline: baseline({ queueCameras: [a, b] }),
+  })
+  expect(screen.getByText('所選路線此鏡頭加時 60 秒')).toBeInTheDocument()
+  expect(screen.getByText('原路線此鏡頭加時 30 秒')).toBeInTheDocument()
+})

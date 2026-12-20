@@ -13,13 +13,15 @@ CREATE TABLE IF NOT EXISTS traffic_car_policy (
     rules jsonb NOT NULL
 );
 
--- Bind rules to the actual directed graph, not just counts or a file name.
+-- Bind rules to the actual directed graph and its VD snaps, not just counts.
 -- These checks run at publication / startup, never for a route request.
 CREATE OR REPLACE FUNCTION car_graph_hash() RETURNS text LANGUAGE sql STABLE AS $$
     SELECT encode(sha256(convert_to(
         coalesce((SELECT string_agg(n::text, E'\n' ORDER BY id) FROM traffic_node n), '')
         || E'\n--\n' ||
-        coalesce((SELECT string_agg(e::text, E'\n' ORDER BY id) FROM traffic_edge e), ''),
+        coalesce((SELECT string_agg(e::text, E'\n' ORDER BY id) FROM traffic_edge e), '')
+        || E'\n--\n' ||
+        coalesce((SELECT string_agg(v::text, E'\n' ORDER BY vdid COLLATE "C") FROM vd_static v), ''),
         'UTF8')), 'hex')
 $$;
 
@@ -50,7 +52,11 @@ CREATE OR REPLACE FUNCTION car_document_valid(doc jsonb) RETURNS boolean LANGUAG
             LATERAL jsonb_array_elements(ban.value) AS p
     )
     SELECT doc->>'version' = '1'
-       AND doc ?& ARRAY['inventory','relations','barriers','timed']
+       AND doc ?& ARRAY['inventory','relations','barriers','timed','timed_barriers','publication']
+       AND doc->'publication'->>'compiler' ~ '^[0-9a-f]{64}$'
+       AND doc->'publication'->>'source_key' ~ '^[0-9a-f]{64}$'
+       AND doc->'publication'->>'bbox' <> ''
+       AND jsonb_array_length(doc->'inventory') > 0
        AND jsonb_array_length(doc->'inventory') = (SELECT count(*) FROM records)
        AND jsonb_array_length(doc->'inventory') = (SELECT count(DISTINCT item->'id') FROM records)
        AND NOT EXISTS (
@@ -75,6 +81,9 @@ $$;
 CREATE OR REPLACE VIEW verified_car_policy AS
     SELECT recipe, source_hash, rules
     FROM traffic_car_policy
-    WHERE graph_hash = car_graph_hash()
+    WHERE recipe ~ '^[0-9a-f]{64}$' AND source_hash ~ '^[0-9a-f]{64}$'
+      AND rules->'publication'->>'recipe' = recipe
+      AND rules->'publication'->>'source_hash' = source_hash
+      AND graph_hash = car_graph_hash()
       AND policy_hash = car_policy_hash(recipe, source_hash, graph_hash, rules)
       AND car_document_valid(rules);

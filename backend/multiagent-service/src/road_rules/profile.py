@@ -19,6 +19,24 @@ _SPECIAL = {
     "driveway", "parking_aisle", "drive-through", "emergency_access", "emergency",
     "driving_exercise", "driving_learning", "slipway",
 }
+# Some local ways lack access tags and identify their exclusive use only
+# in the label. Do not exclude ordinary mixed traffic or turn-only lanes.
+_EXCLUSIVE = re.compile(
+    r"(?:機慢車|(?<!汽)機車|自行車)(?:迴轉|入口車|加油)?(?:專用|道)"
+    r"|(?:公車|大客車|巴士|計程車|洗車|接客|教職人員)專用"
+    r"|停車場(?:出入口|[出入]口|聯絡道|$)|(?:汽|機)車出入口"
+    r"|\b(?:motorcycles?|scooters?|buses|bus|taxis?)\s+(?:only|exclusive)\b",
+    re.IGNORECASE,
+)
+
+
+def _access_value(value: str) -> str:
+    # A few nonstandard motorcar tags contain pipe-separated lane values.
+    # Only collapse unanimous public grants. Mixed/empty lanes are ambiguous.
+    value = value.lower().strip()
+    if "|" in value and {v.strip() for v in value.split("|")} <= _PUBLIC:
+        return "yes"
+    return value
 
 
 def _values(tags: dict, keys, default: str, when: datetime | None) -> set[str]:
@@ -26,7 +44,8 @@ def _values(tags: dict, keys, default: str, when: datetime | None) -> set[str]:
     options = {default}
     for key in reversed(keys):
         if tags.get(key):
-            options = {tags[key].lower().strip()}
+            value = tags[key].lower().strip()
+            options = {value if key.startswith("oneway") else _access_value(value)}
         for value, expr in conditional(tags.get(key + ":conditional", "")):
             match = schedule_matches(expr, when) if when is not None else None
             if match:
@@ -36,13 +55,32 @@ def _values(tags: dict, keys, default: str, when: datetime | None) -> set[str]:
     return options
 
 
+def _all_lanes_closed(tags: dict, side: str) -> bool:
+    # Check a direction as a whole; do not infer a turn from turn:lanes.
+    # A blank lane inherits the road's access, and a specific car grant
+    # takes precedence over a less specific blanket lane restriction.
+    for mode in (*_MODES, "access"):
+        values = tags.get(f"{mode}:lanes:{side}", tags.get(f"{mode}:lanes"))
+        if values:
+            return all(value.strip().lower() not in _PUBLIC | {""} for value in values.split("|"))
+        if mode in tags or f"{mode}:{side}" in tags:
+            break
+    return False
+
+
 def allows_car(tags: dict, forward: bool, when: datetime | None = None) -> bool:
     if (tags.get("highway") not in CAR_ROAD_CLASSES or tags.get("service") in _SPECIAL
-            or tags.get("area") == "yes"):
+            or tags.get("area") == "yes" or _EXCLUSIVE.search(tags.get("name", ""))
+            or _EXCLUSIVE.search(tags.get("name:en", ""))):
         return False
     side = "forward" if forward else "backward"
+    if _all_lanes_closed(tags, side):
+        return False
     keys = [k for mode in (*_MODES, "access") for k in (mode + ":" + side, mode)]
-    access = _values(tags, keys, "yes", when)
+    dedicated_service = tags["highway"] == "service" and any(
+        tags.get(k) == "designated" for k in ("bus", "emergency", "motorcycle", "moped")
+    )
+    access = _values(tags, keys, "no" if dedicated_service else "yes", when)
     default_oneway = tags.get("highway") == "motorway" or tags.get("junction") == "roundabout"
     directions = _values(tags, ["oneway:" + mode for mode in _MODES] + ["oneway"],
                          "yes" if default_oneway else "no", when)
@@ -58,10 +96,11 @@ def timed_access(tags: dict) -> bool:
 
 
 def barrier_blocks(tags: dict, when: datetime | None = None) -> bool:
-    default = "no" if tags.get("barrier") in {
-        "block", "bollard", "bus_trap", "cycle_barrier", "gate", "lift_gate", "swing_gate",
-        "chain", "jersey_barrier", "stile", "wall", "fence", "debris", "planter", "bump_gate",
-    } else "yes"
+    if tags.get("barrier") and tags.get("locked") == "yes":
+        return True
+    default = "yes" if tags.get("barrier") in {
+        None, "no", "entrance", "toll_booth", "height_restrictor", "cattle_grid", "border_control",
+    } else "no"
     return not _values(tags, (*_MODES, "access"), default, when) <= _PUBLIC
 
 
@@ -104,8 +143,13 @@ def car_restriction(tags: dict) -> TurnRule:
     base = None
     overrides = ()
     for key in keys:
-        if not overrides:
-            overrides = conditional(tags.get(key + ":conditional", ""))
+        # A mode-specific exception only overrides a more general conditional
+        # *during* its window. Evaluate less specific conditions first.
+        if key + ":conditional" in tags:
+            clauses = conditional(tags[key + ":conditional"])
+            if not clauses or any(not kind or not expr.strip(" ()") or "@" in expr for kind, expr in clauses):
+                raise ValueError(f"malformed {key}:conditional")
+            overrides = clauses + overrides
         if tags.get(key):
             base = tags[key].strip().lower()
             break

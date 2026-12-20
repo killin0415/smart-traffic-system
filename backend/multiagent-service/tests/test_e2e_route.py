@@ -429,8 +429,8 @@ async def session_factory(_pg_container):
     conn = await asyncpg.connect(raw_url)
     try:
         await conn.execute((_INIT_DB_DIR / "07-car-routing.sql").read_text(encoding="utf-8"))
-        await conn.execute("""SELECT publish_car_policy('fixture','synthetic',
-            '{"version":1,"inventory":[],"relations":[],"timed":[],"barriers":[]}'::jsonb)""")
+        from tests.car_fixture import fixture_args
+        await conn.execute("SELECT publish_car_policy($1,$2,$3::jsonb)", *fixture_args())
     finally:
         await conn.close()
 

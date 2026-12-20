@@ -53,3 +53,18 @@ it('anchors chat markers at the clipped street positions, not the full edge node
   state().setCurrentRoute(result)
   expect(state().destMarker).toEqual([25.047, 121.534])
 })
+
+it('moves both chat pins to a single projected point on a zero-length trip', () => {
+  const point: [number, number] = [25.042993, 121.549988]
+  const item = route({ edges: [], path: [], coordinates: [], polyline: [point], distanceKm: 0 })
+  state().setCurrentRoute({ routes: [item] }, { anchorMarkers: true })
+  expect(state().originMarker).toEqual(point)
+  expect(state().destMarker).toEqual(point)
+})
+
+it('keeps both real anchors when a multi-node route has an incomplete shape', () => {
+  const item = route({ polyline: [[25.04, 121.54]] })
+  state().setCurrentRoute({ routes: [item] }, { anchorMarkers: true })
+  expect(state().originMarker).toEqual(item.coordinates[0])
+  expect(state().destMarker).toEqual(item.coordinates[1])
+})
