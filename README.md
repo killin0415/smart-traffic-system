@@ -36,6 +36,10 @@ backing it up and testing the restore.** See the [upgrade guide](references/car-
 The OSM-derived graph contains [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 data, distributed under the ODbL.
 
+Use `data-init` for all car-graph and VD refreshes, not the legacy standalone
+`scripts/seed_vd_static.py` upsert. Configure `BBOX` and `PBF_URL` consistently
+for data-init and the routing service when using a custom source.
+
 ```powershell
 # 1. Copy env template and fill in your DeepSeek key (TDX is optional).
 Copy-Item .env.example .env

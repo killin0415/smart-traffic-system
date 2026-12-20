@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
+from .clearance import fits_car
 from .schedule import conditional, heavy_only, schedule_matches, uncertain
 
 CAR_ROAD_CLASSES = frozenset({
@@ -30,11 +31,28 @@ _EXCLUSIVE = re.compile(
 )
 
 
-def _access_value(value: str) -> str:
+_SERVICE_ONLY = re.compile(
+    r"洗車道\d*$|加油站$|步道$|私人通道|社區內$|維修路線$|裝載車道$"
+    r"|計程車(?:排班通道|道)$|(?:大樓|醫院)(?:出)?車道(?:入口)?$"
+)
+
+
+def _access_value(tags: dict, value: str) -> str:
     # A few nonstandard motorcar tags contain pipe-separated lane values.
-    # Only collapse unanimous public grants. Mixed/empty lanes are ambiguous.
-    value = value.lower().strip()
-    if "|" in value and {v.strip() for v in value.split("|")} <= _PUBLIC:
+    # For mixed grants require a single direction, explicit public lanes
+    # and matching counts. A separate cycle lane may be the extra 'no'.
+    if "|" not in value:
+        return value
+    lanes = [v.strip() for v in value.split("|")]
+    values = set(lanes)
+    if values <= _PUBLIC:
+        return "yes"
+    count = tags.get("lanes")
+    extra_cycle = ((tags.get("cycleway:right") == "lane" and lanes[-1] == "no")
+                   or (tags.get("cycleway:left") == "lane" and lanes[0] == "no"))
+    if (tags.get("oneway") in {"yes", "1", "true", "-1"} and values & _PUBLIC
+            and values <= _PUBLIC | {"no"}
+            and (count == str(len(lanes)) or extra_cycle and count == str(len(lanes) - 1))):
         return "yes"
     return value
 
@@ -45,7 +63,7 @@ def _values(tags: dict, keys, default: str, when: datetime | None) -> set[str]:
     for key in reversed(keys):
         if tags.get(key):
             value = tags[key].lower().strip()
-            options = {value if key.startswith("oneway") else _access_value(value)}
+            options = {value if key.startswith("oneway") else _access_value(tags, value)}
         for value, expr in conditional(tags.get(key + ":conditional", "")):
             match = schedule_matches(expr, when) if when is not None else None
             if match:
@@ -74,7 +92,11 @@ def allows_car(tags: dict, forward: bool, when: datetime | None = None) -> bool:
             or _EXCLUSIVE.search(tags.get("name:en", ""))):
         return False
     side = "forward" if forward else "backward"
-    if _all_lanes_closed(tags, side):
+    if tags["highway"] == "service" and (
+        "sac_scale" in tags or _SERVICE_ONLY.search(tags.get("name", ""))
+    ):
+        return False
+    if _all_lanes_closed(tags, side) or not fits_car(tags, side):
         return False
     keys = [k for mode in (*_MODES, "access") for k in (mode + ":" + side, mode)]
     dedicated_service = tags["highway"] == "service" and any(
@@ -96,6 +118,8 @@ def timed_access(tags: dict) -> bool:
 
 
 def barrier_blocks(tags: dict, when: datetime | None = None) -> bool:
+    if not fits_car(tags):
+        return True
     if tags.get("barrier") and tags.get("locked") == "yes":
         return True
     default = "yes" if tags.get("barrier") in {
@@ -150,8 +174,10 @@ def car_restriction(tags: dict) -> TurnRule:
             if not clauses or any(not kind or not expr.strip(" ()") or "@" in expr for kind, expr in clauses):
                 raise ValueError(f"malformed {key}:conditional")
             overrides = clauses + overrides
-        if tags.get(key):
+        if key in tags:
             base = tags[key].strip().lower()
+            if not base:
+                raise ValueError(f"missing {key} action")
             break
     window = tags.get("opening_hours", "")
     start = tags.get("hour_on") or tags.get("hours_on")

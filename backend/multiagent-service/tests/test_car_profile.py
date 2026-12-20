@@ -171,3 +171,52 @@ def test_unconfirmed_physical_access_is_not_a_public_car_shortcut(barrier):
     assert barrier_blocks({"barrier": "gate", "locked": "yes", "vehicle": "designated"})
     assert not barrier_blocks({"barrier": "toll_booth"})
     assert not barrier_blocks({"barrier": "entrance"})
+
+
+@pytest.mark.parametrize("fields,expected", [
+    ({"motorcar": "yes|yes|no", "lanes": "3"}, True),
+    ({"motorcar": "yes|yes|yes|no", "lanes": "3", "cycleway:right": "lane"}, True),
+    ({"motorcar": "yes|yes|yes|no", "lanes": "3"}, False),
+    ({"motorcar": "yes|yes|no", "lanes": "3", "oneway": "no"}, False),
+    ({"motorcar": "yes|unknown|no", "lanes": "3"}, False),
+    ({"motor_vehicle": "|||no", "lanes": "4"}, False),
+])
+def test_explicit_public_lane_with_consistent_oneway_evidence(fields, expected):
+    t = {"highway": "secondary", "oneway": "yes", **fields}
+    assert allows_car(t, True, at()) is expected
+    assert not allows_car(t, False, at())
+
+
+@pytest.mark.parametrize("name", [
+    "洗車道", "洗車道1", "南港加油站", "婆婆橋步道", "私人通道", "貓纜維修路線",
+    "計程車排班通道", "排班計程車道", "舞台裝載車道", "健康大樓車道", "兒童醫院車道",
+])
+def test_destination_only_service_and_foot_paths_cannot_be_through_roads(name):
+    assert not allows_car({"highway": "service", "name": name}, True, at())
+
+
+def test_walking_trail_tag_is_not_an_alley_and_road_names_are_not_substrings():
+    assert not allows_car({"highway": "service", "sac_scale": "hiking"}, True, at())
+    for name in ("大屯山車道", "工專路", "汽車專用", "右轉專用道", "加油站路", "公園路20巷"):
+        assert allows_car({"highway": "service", "name": name}, True, at())
+
+
+@pytest.mark.parametrize("tag,value", [
+    ("width", "1"), ("width", "1.5 m"), ("maxwidth", "1"),
+    ("maxwidth:physical", "5'6\""), ("maxheight", "1.5"), ("maxheight:physical", "155 cm"),
+    ("maxlength", "4.1 m"), ("maxweight", "1.5"), ("maxweight", "1500 kg"),
+    ("maxheight", "below_default"),
+])
+def test_explicit_clearance_and_size_limits_on_roads_and_barriers(tag, value):
+    assert not allows_car({"highway": "residential", tag: value}, True, at())
+    assert barrier_blocks({"barrier": "gate", "motorcar": "yes", tag: value}, at())
+
+
+def test_directional_clearance_keeps_legal_direction_and_ignores_other_modes():
+    tags = {"highway": "secondary", "maxwidth:backward": "1.5", "maxheight": "15'0\"",
+            "maxweight:hgv": "1", "width": "2", "maxlength": "4.5", "maxweight": "2 t"}
+    assert allows_car(tags, True, at())
+    assert not allows_car(tags, False, at())
+    assert not barrier_blocks({"highway": "crossing", "width": "1"})  # width of a crossing
+    assert not barrier_blocks({"barrier": "height_restrictor", "maxheight": "2.1 m"})
+    assert allows_car({"highway": "primary", "maxheight": "default"}, True, at())

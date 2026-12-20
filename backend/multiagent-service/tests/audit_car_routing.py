@@ -149,6 +149,11 @@ async def check_movements(db, graph, doc):
     assert (324741385, 506322872) in by_id[7512765]
     assert (324741385, 506322871) not in by_id[7512765]  # straight on Dunhua S Rd
     assert (374332378, 374332374, 374332382) in by_id[5567747]
+    assert (311138396, 769378425) in by_id[7387570]
+    assert by_way[1371014520] and by_way[1553773613]  # general lanes beside a dedicated one
+    for wid in (339181257, 308978044, 1540922596, 1540903853, 1540942757, 1270299929,
+                256161772, 592558648, 505460019, 1103367105, 1103488001, 911132810):
+        assert not by_way[wid], wid  # 1 m, car wash/fuel, hiking or motorcycle-only
     print("Topology and vehicle audit:", dict(checked))
 
 

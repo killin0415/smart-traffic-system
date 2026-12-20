@@ -306,14 +306,15 @@ class RoadGraph:
             for v, eid, w in neighbors:
                 graph.reverse_adjacency.setdefault(v, []).append((u, eid, w))
 
-        if graph.nodes or graph.edges:
-            # Read in the same transaction as the graph. A missing, modified
-            # or legacy snapshot is never equivalent to zero restrictions.
-            doc = (await session.execute(text("SELECT rules FROM verified_car_policy"))).scalar_one_or_none()
-            graph.policy = CarPolicy.published(doc, {
-                e.id: (e.source_node_id, e.target_node_id) for e in graph.edges.values()
-            })
-            graph.index_roads(shapes)
+        if not graph.nodes or not graph.edges:
+            raise ValueError("empty car graph; run data-init")
+        # Read in the same transaction as the graph. A missing, modified
+        # or legacy snapshot is never equivalent to zero restrictions.
+        doc = (await session.execute(text("SELECT rules FROM verified_car_policy"))).scalar_one_or_none()
+        graph.policy = CarPolicy.published(doc, {
+            e.id: (e.source_node_id, e.target_node_id) for e in graph.edges.values()
+        })
+        graph.index_roads(shapes)
 
         logger.info(
             "RoadGraph loaded: %d nodes (%d signal), %d edges, max_speed=%d km/h",

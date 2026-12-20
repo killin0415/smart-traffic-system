@@ -6,9 +6,8 @@ Currently:
     `parking_lot`. No-op if the table already has rows. Network errors are
     logged and swallowed — service still boots.
 
-VD static metadata (`vd_static`) is intentionally NOT here; it's seeded by the
-offline CLI `scripts/seed_vd_static.py` (see design D9) so that lifespan
-doesn't depend on data.taipei being reachable at boot.
+VD static metadata (`vd_static`) is intentionally NOT here: data-init
+publishes it with the directed roads and their turn restrictions.
 """
 
 from __future__ import annotations

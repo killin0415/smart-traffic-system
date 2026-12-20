@@ -44,7 +44,9 @@ if [[ "${FORCE_REBUILD:-0}" != 1 ]]; then
             { echo "Damaged car snapshot metadata" >&2; exit 1; }
         fast=1
     fi
-    # Never trust the row count alone, even on an already populated volume.
+    # Never trust the row count alone. A verified FULL import may use a
+    # fresher VD feed than the bundled snapshot; its own graph hash binds
+    # those stations. Check snapshot VD count only on an actual restore.
     if [[ -n "$source_hash" ]] &&
        [[ "$(q "SELECT to_regclass('public.verified_car_policy') IS NOT NULL")" == t ]] &&
        [[ "$(q "SELECT count(*) FROM verified_car_policy
@@ -54,8 +56,7 @@ if [[ "${FORCE_REBUILD:-0}" != 1 ]]; then
            AND (SELECT count(*) FROM traffic_node) >= $minimum
            AND EXISTS(SELECT 1 FROM vd_static)
            AND ($fast = 0 OR ((SELECT count(*) FROM traffic_node) = $nodes
-            AND (SELECT count(*) FROM traffic_edge) = $edges
-            AND (SELECT count(*) FROM vd_static) = $vd))")" == 1 ]]; then
+            AND (SELECT count(*) FROM traffic_edge) = $edges))")" == 1 ]]; then
         echo "[data-init] verified existing car graph ($source_hash)"
         exit 0
     fi

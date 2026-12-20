@@ -165,3 +165,24 @@ def test_malformed_applicable_conditional_must_not_be_exempt_or_silently_always_
     r.tags.update({"type": "restriction", "restriction:conditional": expression})
     with pytest.raises(ValueError, match="conditional"):
         audit(network([r]))
+
+
+def test_one_way_identifier_can_have_two_separate_approaches_even_if_one_is_incomplete():
+    g = network([rel(members=[("w", 10, "from"), ("n", 2, "via"), ("w", 20, "to"),
+                              ("w", 10, "from"), ("n", 3, "via")])],
+                {10: [1, 2, 3], 20: [2, 4], 30: [3, 5], 40: [3, 6]})
+    assert bans(g) == {(1, 3), (2, 4), (2, 5)}
+
+
+def test_blank_specific_action_cannot_erase_a_general_ban():
+    with pytest.raises(ValueError, match="restriction:motorcar"):
+        audit(network([rel(**{"restriction:motorcar": " "})]))
+
+
+@pytest.mark.parametrize("expr", ["(Mo-Fr 07:00-09:00", "Mo-Fr 07:00-09:00)", "(Mo-Fr)(07:00-09:00)"])
+def test_malformed_exception_cannot_cancel_valid_prohibition(expr):
+    from src.road_rules.profile import car_restriction
+    from tests.test_car_profile import at
+
+    rule = car_restriction({"restriction": "no_left_turn", "restriction:conditional": "none @ " + expr})
+    assert rule.conservative and rule.active_kinds(at(hour=8)) == {"no_left_turn"}

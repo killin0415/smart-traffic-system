@@ -26,12 +26,10 @@ from src.agents.routing import RoadGraph
 from src.agents.vd_traffic import run_periodic_vd_refresh
 from src.agents.weight_provider import TaipeiWeightProvider
 from src.db import async_session, get_session
-from src.db.models import VDStatic
 from src.db.seed_taipei import seed_parking_lots
 from src.db.speed_camera import seed_speed_cameras
 from src.kafka import runtime as kafka_runtime
 from src.kafka.consumer import start_kafka_consumer
-from sqlalchemy import func, select
 
 
 @asynccontextmanager
@@ -45,24 +43,14 @@ async def lifespan(app: FastAPI):
     print("[Multiagent Service] Starting up...")
     print("=" * 50)
 
-    # data-init publishes the directed graph and policy together. RoadGraph
-    # verifies that publication before offering any route.
-    async for session in get_session():
-        await seed_speed_cameras(session)
-        vd_count = (
-            await session.execute(select(func.count()).select_from(VDStatic))
-        ).scalar_one()
-        if vd_count == 0:
-            print(
-                "[Multiagent Service] WARNING: vd_static is empty. "
-                "Run `uv run --script scripts/seed_vd_static.py` before "
-                "expecting live VD weights to work."
-            )
-        await seed_parking_lots(session)
-
-    # Load in-memory RoadGraph for A* routing
+    # Fail before seeding against stale edge IDs. data-init publishes the
+    # graph, VD snaps and turn policy together; never repair one in isolation.
     async with async_session() as session:
         graph = await RoadGraph.from_db(session)
+
+    async for session in get_session():
+        await seed_speed_cameras(session)
+        await seed_parking_lots(session)
 
     # Build initial dynamic weights from latest VD readings.
     weight_provider = QueueAwareWeightProvider(TaipeiWeightProvider(), graph)

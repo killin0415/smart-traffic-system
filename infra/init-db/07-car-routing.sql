@@ -84,6 +84,7 @@ CREATE OR REPLACE VIEW verified_car_policy AS
     WHERE recipe ~ '^[0-9a-f]{64}$' AND source_hash ~ '^[0-9a-f]{64}$'
       AND rules->'publication'->>'recipe' = recipe
       AND rules->'publication'->>'source_hash' = source_hash
+      AND EXISTS (SELECT 1 FROM vd_static)
       AND graph_hash = car_graph_hash()
       AND policy_hash = car_policy_hash(recipe, source_hash, graph_hash, rules)
       AND car_document_valid(rules);

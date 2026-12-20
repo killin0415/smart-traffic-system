@@ -62,6 +62,24 @@ def test_changed_rule_or_topology_invalidates_publication_even_with_same_counts(
         db.rollback()
 
 
+def test_republished_graph_needs_stations_but_not_a_stale_snapshot_count(db):
+    try:
+        with db.cursor() as cur:
+            seed(cur)
+            for change, expected in [
+                ("INSERT INTO vd_static(vdid,latitude,longitude) VALUES ('fresh',25,121)", 1),
+                ("DELETE FROM vd_static", 0),
+            ]:
+                cur.execute(change)
+                cur.execute("""UPDATE traffic_car_policy SET graph_hash=car_graph_hash();
+                    UPDATE traffic_car_policy
+                    SET policy_hash=car_policy_hash(recipe,source_hash,graph_hash,rules)""")
+                cur.execute("SELECT count(*) FROM verified_car_policy")
+                assert cur.fetchone() == (expected,)
+    finally:
+        db.rollback()
+
+
 def test_upgrade_rebinds_existing_camera_or_rolls_back_whole_import(db):
     try:
         with db.cursor() as cur:

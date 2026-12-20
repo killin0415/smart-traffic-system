@@ -72,7 +72,7 @@ class CarPolicy:
         stamp = doc.get("publication") if isinstance(doc, dict) else None
         if (not isinstance(stamp, dict) or not doc.get("inventory")
                 or stamp != publication(stamp.get("recipe"), stamp.get("source_hash"))):
-            raise ValueError("missing or incompatible car policy, source or region; run data-init")
+            raise ValueError("missing or incompatible graph, VD, policy, source or region; run data-init")
         return cls(doc, endpoints)
 
     def __init__(self, doc: dict, endpoints: Mapping[int, tuple[int, int]]):

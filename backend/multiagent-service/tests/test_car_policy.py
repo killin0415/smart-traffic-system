@@ -107,3 +107,37 @@ def test_source_url_is_not_persisted_in_inventory_and_must_match_configuration(m
     monkeypatch.delenv("PBF_URL")
     with pytest.raises(ValueError, match="data-init"):
         CarPolicy.published(doc, edges)
+
+
+@pytest.mark.asyncio
+async def test_invalid_publication_fails_before_any_lifespan_seeding(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    import main
+
+    async def sessions():
+        yield MagicMock(execute=AsyncMock(return_value=MagicMock()))
+
+    monkeypatch.setattr(main, "get_session", sessions)
+    monkeypatch.setattr(main, "async_session", MagicMock())
+    monkeypatch.setattr(main.RoadGraph, "from_db", AsyncMock(side_effect=ValueError("run data-init")))
+    for name in ("seed_speed_cameras", "seed_parking_lots"):
+        monkeypatch.setattr(main, name, AsyncMock())
+    with pytest.raises(ValueError, match="data-init"):
+        async with main.lifespan(main.app):
+            pytest.fail("invalid graph accepted")
+    main.seed_speed_cameras.assert_not_awaited()
+    main.seed_parking_lots.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_database_without_any_routable_edges_is_not_a_successful_startup():
+    from unittest.mock import AsyncMock, MagicMock
+
+    from src.agents.routing import RoadGraph
+
+    empty = MagicMock()
+    empty.scalars.return_value.all.return_value = []
+    empty.all.return_value = []
+    with pytest.raises(ValueError, match="data-init"):
+        await RoadGraph.from_db(MagicMock(execute=AsyncMock(return_value=empty)))

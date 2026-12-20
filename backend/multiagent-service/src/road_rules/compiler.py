@@ -146,13 +146,22 @@ def _compile_kind(graph: CarGraph, rel: Relation, kind: str) -> tuple[str, str, 
     paths = _movements(graph, sources, targets, via, nodes, kind, branches=composite and not only)
     if paths:
         blocked = _forbid_other_exits(graph, paths) if only else paths
-        if composite and len(sources) > 1:
+        if composite:
             # Match every approach, even when only one branch is complete.
             # Include later via members in the quarantine of incomplete arms.
-            unmatched = sources - {graph.edges[p[0]].way for p in paths}
-            for way in unmatched:
-                if graph.by_way.get(way):
+            matched = {p[0] for p in paths}
+            for way in sources:
+                entries = set(graph.by_way.get(way, ()))
+                if entries and not entries & matched:
                     blocked.update(_guard(graph, {way}, targets, via, nodes, only, kind))
+                elif len(nodes) > 1:
+                    # An unsplit OSM way may be the incoming road at two
+                    # different declared junctions. A match at one is not
+                    # evidence of a complete manoeuvre at the other.
+                    for eid in entries - matched:
+                        node = graph.edges[eid].target
+                        if node in nodes:
+                            blocked.update((eid, e) for e in graph.outgoing.get(node, ()))
         if not blocked:
             return "unreachable", "only permitted exits exist", set()
         if bool(via) == bool(nodes) or composite:

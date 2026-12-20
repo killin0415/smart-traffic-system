@@ -11,9 +11,7 @@ import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
 import pytest
-
 
 # ---------- Module loader ----------
 
@@ -167,11 +165,12 @@ class TestMain:
         # Guard against accidental engine construction.
         engine_factory = MagicMock()
 
-        with patch.object(seed_mod, "fetch_vd_static", _empty_fetch), patch.object(
-            seed_mod, "create_async_engine", engine_factory
+        with (
+            patch.object(seed_mod, "fetch_vd_static", _empty_fetch),
+            patch.object(seed_mod, "create_async_engine", engine_factory),
+            caplog.at_level("WARNING", logger="seed_vd_static"),
         ):
-            with caplog.at_level("WARNING", logger="seed_vd_static"):
-                rc = seed_mod.main([])
+            rc = seed_mod.main([])
 
         assert rc == 0
         engine_factory.assert_not_called()
@@ -179,3 +178,22 @@ class TestMain:
         assert any("no <VD> records" in rec.message for rec in caplog.records), (
             f"expected warning about empty <VD>; got: {[r.message for r in caplog.records]}"
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("published", [True, False])
+async def test_standalone_upsert_only_runs_on_legacy_databases(seed_mod, published):
+    conn = MagicMock()
+    conn.execute = AsyncMock(return_value=MagicMock())
+    conn.execute.return_value.scalar_one.return_value = published
+    engine = MagicMock(dispose=AsyncMock())
+    engine.begin.return_value.__aenter__.return_value = conn
+    record = seed_mod.VDRecord("qa", None, None, None, False, None, 25.0, 121.5)
+    with patch.object(seed_mod, "create_async_engine", return_value=engine):
+        if published:
+            with pytest.raises(RuntimeError, match="data-init"):
+                await seed_mod.upsert_vd_records("postgresql+asyncpg://stub", [record])
+        else:
+            assert await seed_mod.upsert_vd_records("postgresql+asyncpg://stub", [record]) == 1
+    assert any("INSERT" in str(call.args[0]) for call in conn.execute.await_args_list) is not published
+    engine.dispose.assert_awaited_once()

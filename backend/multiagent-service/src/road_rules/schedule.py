@@ -29,10 +29,17 @@ def _days(value: str) -> set[int]:
     return days
 
 
+def _unwrap(expr: str) -> str:
+    expr = expr.strip()
+    if expr.startswith("(") and expr.endswith(")"):
+        return expr[1:-1].strip()
+    return expr  # never repair malformed conditions into grants
+
+
 @lru_cache(maxsize=1024)
 def _windows(expr: str):
     """Compile weekly windows and optional PH/SH selectors. No ignored suffixes."""
-    expr = re.sub(r"\s*([,:;~-])\s*", r"\1", expr.strip().strip("()")).replace("~", "-")
+    expr = re.sub(r"\s*([,:;~-])\s*", r"\1", _unwrap(expr)).replace("~", "-")
     if expr == "24/7":
         expr = "00:00-24:00"
     windows = []
@@ -67,7 +74,7 @@ def _windows(expr: str):
 
 
 def heavy_only(expr: str) -> bool:
-    return bool(re.fullmatch(r"weightrating\s*>\s*15", expr.strip(" ()")))
+    return bool(re.fullmatch(r"weightrating\s*>\s*15", _unwrap(expr)))
 
 
 def uncertain(expr: str) -> bool:
