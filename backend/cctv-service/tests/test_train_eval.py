@@ -199,3 +199,14 @@ def test_opens_only_selected_video_and_shares_runtime_cycle_logic(
     clips[0].path.write_bytes(b"damaged")
     with pytest.raises(ValueError, match=sid):
         offline.extract(clips)
+
+
+def test_manual_error_analysis_survives_another_evaluation(data, fake_vision, tmp_path):
+    args, _model, _parts = data
+    assert train_queue_classifier.main(args) == 0
+    analysis = tmp_path / "error-analysis.md"
+    analysis.write_text("遮擋：20261101T080000", encoding="utf-8")
+    assert evaluate_queue.main(args) == 0
+    # The generated report is replaced each time, so it names the durable file.
+    assert analysis.name in (tmp_path / "evaluation.md").read_text(encoding="utf-8")
+    assert analysis.read_text(encoding="utf-8") == "遮擋：20261101T080000"

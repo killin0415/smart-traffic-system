@@ -63,6 +63,7 @@ def markdown(report):
         f"# 車列測試集評估：{report['result']}",
         "",
         f"測試週期：{report['cycles']}（含空車列）；正類為 uncleared = 1。",
+        "本檔每次評估都會重寫；誤判原因的人工分析請寫在同目錄的 `error-analysis.md`。",
         "",
         "|指標|實測值|門檻|結果|",
         "|---|---:|---:|---|",

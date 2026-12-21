@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from src.config import LABELS, SPLITS, WARMUP_S, Camera, clips_dir, safe_id, session_id
 
 SCENARIOS = {"smooth", "normal_wait", "congested"}
+CLOCK_TOLERANCE = 0.05  # same bound as real-time replay speed
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,56 @@ class _Sidecar(BaseModel):
     truncated: bool
     no_valid_cycle: bool = False
     cycle_length_s: float | None = Field(default=None, gt=0)
+
+
+def capture_offsets(meta: dict, sid: str, count: int) -> list[int] | None:
+    """Recorded presentation times (us), or None for recordings made before them.
+
+    Raise unless they vouch for every written frame. Calibration and replay
+    must not disagree about which recordings have a trustworthy clock.
+    """
+    # A paced timeline can look continuous after the live reader re-anchors
+    # a broken stream clock. Do not certify adjacency across that repair.
+    if "capture_time_estimated" in meta:
+        if meta["capture_time_estimated"] is not False:
+            raise ValueError("estimated capture time; cannot verify adjacent greens")
+        if "capture_offsets_us" not in meta:
+            raise ValueError("missing capture_offsets_us for recorded capture clock")
+    elif "capture_offsets_us" not in meta:
+        return None  # legacy constant-rate recording
+    offsets = meta["capture_offsets_us"]
+    if (
+        meta.get("session_id") != sid
+        or not isinstance(offsets, list)
+        or not offsets
+        or len(offsets) != count
+        or any(type(t) is not int or not 0 <= t <= 150_000_000 for t in offsets)
+        or offsets[0] != 0
+        or any(b <= a for a, b in pairwise(offsets))
+    ):
+        raise ValueError(
+            "capture_offsets_us must match this recording and increase from zero"
+        )
+    gap = max((b - a for a, b in pairwise(offsets)), default=0)
+    # A blind interval as long as the phase debounce can hide a transition.
+    if gap >= 1_000_000:
+        raise ValueError(
+            f"capture gap of {gap / 1_000_000:.3f} s; cannot verify adjacent greens"
+        )
+    return offsets
+
+
+def _check_clock(raw: dict, meta: _Sidecar) -> None:
+    """Labels and cycle gaps use MP4 time, so it must track the capture clock."""
+    offsets = capture_offsets(raw, meta.session_id, round(meta.duration_s * meta.fps))
+    if offsets is None:
+        return
+    drift = max(abs(i / meta.fps - t / 1_000_000) for i, t in enumerate(offsets))
+    if drift > CLOCK_TOLERANCE * meta.duration_s:
+        raise ValueError(
+            f"MP4 time drifts {drift:.1f} s from capture time over "
+            f"{meta.duration_s:.1f} s; green times would be wrong"
+        )
 
 
 def _label(row: dict) -> Label:
@@ -122,9 +173,8 @@ def _read_rows(path, only=None):
 def _clip(camera, sid, root, rows):
     path = root / camera.camera_id / f"{sid}.mp4"
     try:
-        meta = _Sidecar.model_validate_json(
-            path.with_suffix(".json").read_text(encoding="utf-8-sig")
-        )
+        raw = path.with_suffix(".json").read_text(encoding="utf-8-sig")
+        meta = _Sidecar.model_validate_json(raw)
         started_at = datetime.fromisoformat(meta.started_at)
         if started_at.utcoffset() is None:
             raise ValueError("started_at needs a timezone")
@@ -144,6 +194,8 @@ def _clip(camera, sid, root, rows):
                 if rows
                 else "missing annotations"
             )
+        if rows:  # an unlabelled bridge clip has no cycle to mistime
+            _check_clock(json.loads(raw), meta)
     except (ValueError, OSError) as exc:
         raise ValueError(f"{sid}: {exc}") from exc
 

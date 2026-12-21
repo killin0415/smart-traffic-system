@@ -5,6 +5,8 @@
 
 每段從首幀暖機 1 秒，只標註 `1 ≤ green_start_s < green_end_s ≤ duration_s` 且起訖完整可見的週期。開頭已綠、暖機中轉綠或跨片段結束的週期 SHALL NOT 納入。已逐段檢視但沒有可用週期時，SHALL 在該段 sidecar 手動標示 `no_valid_cycle: true`，不得用虛構標註或排隊 0 輛代替。此標記預設為 `false`，與有效標註互斥；這類片段只能作重播銜接，不進 `dev`、`test`、總數、訓練或評估分母。
 
+有標註的片段 SHALL 通過 `cctv-video-source` 重播預檢的同一套擷取時間檢查，否則綠燈秒數不可信，不得用於訓練或評估。
+
 #### Scenario: 標註驗證通過
 - **WHEN** 每列符合上述時間界線，車數均為整數且 `0 ≤ remaining_at_green_end ≤ queued_at_green_start`、`uncleared ∈ {0, 1}`、`scenario` 為合法值，`(camera_id, session_id, cycle_idx)` 不重複且同段綠燈時間區間不重疊
 - **THEN** 標註驗證 SHALL 通過
@@ -12,6 +14,10 @@
 #### Scenario: 整段沒有可用週期
 - **WHEN** 一段片段只有第 0.5 秒轉綠的暖機週期和結尾未完整的綠燈
 - **THEN** SHALL 標示 `no_valid_cycle: true` 並排除於資料集；若同時有標註列或分組，驗證 SHALL 失敗並列出 `session_id`
+
+#### Scenario: 標註在時間失真的片段上
+- **WHEN** 有標註的片段擷取時間有 ≥ 1 秒缺口、曾被估算，或與 MP4 時間相差超過片長的 5%
+- **THEN** 資料集驗證 SHALL 失敗並指出 `session_id`，訓練與評估皆不執行
 
 #### Scenario: 標註有誤
 - **WHEN** 任一列違反上述條件
@@ -58,7 +64,7 @@
 
 訓練及評估 SHALL 使用與服務一致的暖機、抽幀與週期邊界規則。任何應處理的有效標註因影片缺失或讀取中斷而無法取得完整結果時，腳本 SHALL 以非零 exit code 結束並指出 `session_id`，SHALL NOT 默默縮小樣本數。
 
-報告 SHALL 寫到 `backend/cctv-service/reports/evaluation.md` 與 `evaluation.json`，內容包含測試週期數、MAE、precision、recall、F1、混淆矩陣（TP／FP／FN／TN 數量）、依 `scenario` 分組的 MAE、各車種（`car`、`motorcycle`、`bus`、`truck`）的已確認追蹤數量、每個誤判週期的 `session_id` 與 `cycle_idx`，以及兩項目標是否達成。
+報告 SHALL 寫到 `backend/cctv-service/reports/evaluation.md` 與 `evaluation.json`，內容包含測試週期數、MAE、precision、recall、F1、混淆矩陣（TP／FP／FN／TN 數量）、依 `scenario` 分組的 MAE、各車種（`car`、`motorcycle`、`bus`、`truck`）的已確認追蹤數量、每個誤判週期的 `session_id` 與 `cycle_idx`，以及兩項目標是否達成。兩個檔案每次評估都會重寫；誤判原因的人工分析 SHALL 另存於同目錄的 `error-analysis.md`，腳本 SHALL NOT 改動它。
 
 #### Scenario: 達成目標
 - **WHEN** MAE ≤ 2 且 F1 ≥ 0.80

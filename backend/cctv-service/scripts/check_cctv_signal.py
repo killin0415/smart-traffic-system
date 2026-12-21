@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.capture import BoundedReader
+from src.dataset import capture_offsets
 from src.detector import Detections, FrameSampler
 from src.phase import Observation, SignalRoiPhaseSource
 from src.sources import Frame
@@ -27,37 +28,9 @@ def _capture_offsets(path: Path, count: int) -> list[int] | None:
     meta = json.loads(sidecar.read_text(encoding="utf-8-sig"))
     if not isinstance(meta, dict):
         raise ValueError("expected a JSON object in recording sidecar")  # noqa: TRY004 - invalid file contents
-    # A paced timeline can look continuous after the live reader re-anchors
-    # a broken stream clock. Do not certify adjacency across that repair.
-    if "capture_time_estimated" in meta:
-        if meta["capture_time_estimated"] is not False:
-            raise ValueError("estimated capture time; cannot verify adjacent greens")
-        if "capture_offsets_us" not in meta:
-            raise ValueError("missing capture_offsets_us for recorded capture clock")
-    elif "capture_offsets_us" in meta:
+    if "capture_offsets_us" in meta and "capture_time_estimated" not in meta:
         print("Legacy offsets: clock repairs not tracked; verify manually.")
-    else:
-        return None  # legacy constant-rate recording
-    offsets = meta["capture_offsets_us"]
-    if (
-        meta.get("session_id") != path.stem
-        or not isinstance(offsets, list)
-        or not offsets
-        or len(offsets) != count
-        or any(type(t) is not int or not 0 <= t <= 150_000_000 for t in offsets)
-        or offsets[0] != 0
-        or any(b <= a for a, b in pairwise(offsets))
-    ):
-        raise ValueError(
-            "capture_offsets_us must match this recording and increase from zero"
-        )
-    gap = max((b - a for a, b in pairwise(offsets)), default=0)
-    # A blind interval as long as the phase debounce can hide a transition.
-    if gap >= 1_000_000:
-        raise ValueError(
-            f"capture gap of {gap / 1_000_000:.3f} s; cannot verify adjacent greens"
-        )
-    return offsets
+    return capture_offsets(meta, path.stem, count)
 
 
 def inspect(path: Path, roi: list[int]) -> list[float]:

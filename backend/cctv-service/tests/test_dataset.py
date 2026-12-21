@@ -165,3 +165,53 @@ def test_scale_and_group_validation(tmp_path, camera, bad):
         camera.replay_clips = [dev[-1], test[0]]
     with pytest.raises(ValueError):
         validate_dataset([camera], tmp_path, *write_dataset(tmp_path, rows, splits))
+
+
+def trace(speed=1.0, *, gap=0.0):
+    """Capture clock of the default 5 s, 5 fps clip, in microseconds."""
+    return [round((i / 5 * speed + (gap if i >= 12 else 0)) * 1e6) for i in range(25)]
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"capture_offsets_us": trace()},
+        {"capture_offsets_us": trace(1.04), "capture_time_estimated": False},
+        {},  # older or synthetic media has nothing to compare
+    ],
+)
+def test_labelled_clip_keeps_a_matching_capture_clock(tmp_path, camera, meta):
+    sid = make_clip(tmp_path, **meta)
+    (clip,) = load_playlist(camera, [sid], tmp_path, labels(tmp_path, [row()]))
+    assert clip.session_id == sid
+
+
+@pytest.mark.parametrize(
+    "meta, reason",
+    [
+        ({"capture_offsets_us": trace(2)}, "drift"),  # dropped frames
+        ({"capture_offsets_us": trace(0.6)}, "drift"),  # nominal FPS too low
+        ({"capture_offsets_us": trace(gap=0.9)}, "gap"),
+        ({"capture_offsets_us": trace()[:-1]}, "capture_offsets_us"),
+        (
+            {"capture_offsets_us": trace(), "capture_time_estimated": True},
+            "estimated",
+        ),
+    ],
+)
+def test_distorted_clip_cannot_be_replayed_or_scored(tmp_path, camera, meta, reason):
+    rows, splits = dataset_files(tmp_path)
+    paths = write_dataset(tmp_path, rows, splits)
+    sid = make_clip(tmp_path, video=False, **meta)
+    with pytest.raises(ValueError, match=rf"{sid}: .*{reason}"):
+        validate_dataset([camera], tmp_path, *paths)
+    make_clip(tmp_path, **meta)
+    with pytest.raises(ValueError, match=rf"{sid}: .*{reason}"):
+        load_playlist(camera, [sid], tmp_path, paths[0])
+
+
+def test_distorted_bridge_clip_has_no_cycle_to_mistime(tmp_path, camera):
+    a = make_clip(tmp_path)
+    b = make_clip(tmp_path, 10, no_valid_cycle=True, capture_offsets_us=trace(2, gap=3))
+    path = labels(tmp_path, [row()])
+    assert len(load_playlist(camera, [a, b], tmp_path, path)) == 2
