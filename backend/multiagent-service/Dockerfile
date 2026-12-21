@@ -46,6 +46,8 @@ COPY --from=builder --chown=app:app /app/main.py /app/main.py
 COPY --from=builder --chown=app:app /app/src /app/src
 # scripts/ is needed by tests + data-init reuses some SQL paths; keep it.
 COPY --chown=app:app scripts /app/scripts
+# Static seed data (speed cameras); see seed/README.md.
+COPY --chown=app:app seed /app/seed
 
 USER app
 

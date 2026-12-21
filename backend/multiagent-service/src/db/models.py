@@ -85,7 +85,9 @@ class VDReading(Base):
 class ParkingLot(Base):
     __tablename__ = "parking_lot"
 
-    id = Column(Integer, primary_key=True, autoincrement=False)
+    id = Column(Integer, primary_key=True)
+    # TCMSV lot ID ("TPE0001"); unique index ux_parking_lot_source_id.
+    source_id = Column(String(32), nullable=True)
     name = Column(String(255))
     address = Column(String(512))
     total_car = Column(Integer)

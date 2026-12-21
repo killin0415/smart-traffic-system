@@ -14,6 +14,7 @@ from src.agents.vd_traffic import (
     VDLaneReading,
     fetch_vd_dynamic,
     insert_vd_readings,
+    merge_lane_collisions,
     parse_vd_live_json,
     refresh_vd_cycle,
     run_periodic_vd_refresh,
@@ -216,7 +217,9 @@ class TestInsertVDReadings:
     @pytest.mark.asyncio
     async def test_non_empty_list_executes_and_commits_once(self):
         session = MagicMock()
-        session.execute = AsyncMock()
+        returned = MagicMock()
+        returned.all.return_value = [("VLRJL00",), ("VLRJL00",)]
+        session.execute = AsyncMock(return_value=returned)
         session.commit = AsyncMock()
 
         readings = [
@@ -332,6 +335,10 @@ class TestRefreshVDCycle:
             )
         ]
 
+        returned = MagicMock()
+        returned.all.return_value = [("VLRJL00",)]
+        fake_session_ctx.session.execute = AsyncMock(return_value=returned)
+
         with patch.object(vd_traffic, "fetch_vd_dynamic", AsyncMock(return_value=readings)):
             result = await refresh_vd_cycle(graph, weight_provider, session_factory)
 
@@ -411,3 +418,49 @@ class TestTdxClient:
         monkeypatch.delenv("TDX_CLIENT_SECRET", raising=False)
         with pytest.raises(RuntimeError, match="TDX_CLIENT_ID"):
             await tdx_client.get_access_token()
+
+
+# ---------- same-key lane merge (review #16) ----------
+
+
+def _lane(speed, volume, occupancy=None, lane_no=0, vdid="VD1"):
+    return VDLaneReading(
+        ts=datetime(2026, 5, 7, 13, 55, tzinfo=timezone.utc),
+        vdid=vdid, lane_no=lane_no, avg_speed=speed, volume=volume, occupancy=occupancy,
+    )
+
+
+def test_merge_lane_collisions_weights_speed_by_volume():
+    merged = merge_lane_collisions([_lane(55.0, 30, 10.0), _lane(5.0, 10, 30.0), _lane(40.0, 5, lane_no=1)])
+    assert len(merged) == 2
+    first = merged[0]
+    assert first.volume == 40
+    assert first.avg_speed == pytest.approx((55 * 30 + 5 * 10) / 40)
+    assert first.occupancy == pytest.approx(20.0)
+    assert merged[1].lane_no == 1 and merged[1].avg_speed == 40.0
+
+
+def test_merge_lane_collisions_without_volumes_uses_plain_mean():
+    merged = merge_lane_collisions([_lane(55.0, None), _lane(5.0, 0), _lane(None, None)])
+    assert len(merged) == 1
+    assert merged[0].avg_speed == pytest.approx(30.0)
+    assert merged[0].volume == 0
+
+
+def test_parse_then_insert_keeps_both_linkflows_of_one_vd():
+    payload = {
+        "VDLives": [{
+            "VDID": "VD1",
+            "DataCollectTime": "2026-05-07T21:55:00+08:00",
+            "LinkFlows": [
+                {"LinkID": "A", "Lanes": [{"LaneID": 0, "Speed": 55, "Occupancy": 5,
+                                           "Vehicles": [{"Volume": 10}]}]},
+                {"LinkID": "B", "Lanes": [{"LaneID": 0, "Speed": 5, "Occupancy": 40,
+                                           "Vehicles": [{"Volume": 10}]}]},
+            ],
+        }]
+    }
+    merged = merge_lane_collisions(parse_vd_live_json(payload))
+    assert len(merged) == 1
+    assert merged[0].avg_speed == pytest.approx(30.0)
+    assert merged[0].volume == 20

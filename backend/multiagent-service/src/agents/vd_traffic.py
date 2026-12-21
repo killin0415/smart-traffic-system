@@ -207,11 +207,57 @@ async def fetch_vd_dynamic(
 # ---------- DB write ----------
 
 
+def merge_lane_collisions(readings: Iterable[VDLaneReading]) -> list[VDLaneReading]:
+    """Combine readings that share the vd_reading key (ts, vdid, lane_no).
+
+    One VD can report several LinkFlows (e.g. both directions) whose LaneIDs
+    overlap. The table has no LinkID column, and WeightProvider averages all
+    lanes of a VD anyway, so same-key lanes are merged here instead of
+    letting ON CONFLICT silently keep whichever came first:
+      volume    = sum of reported volumes
+      avg_speed = volume-weighted mean (plain mean when no volumes)
+      occupancy = mean of reported values
+    Order of first appearance is kept.
+    """
+    groups: dict[tuple, list[VDLaneReading]] = {}
+    for r in readings:
+        groups.setdefault((r.ts, r.vdid, r.lane_no), []).append(r)
+
+    merged: list[VDLaneReading] = []
+    for (ts, vdid, lane_no), group in groups.items():
+        if len(group) == 1:
+            merged.append(group[0])
+            continue
+        volumes = [g.volume for g in group if g.volume is not None]
+        speeds = [g for g in group if g.avg_speed is not None]
+        weighted = [g for g in speeds if g.volume]
+        if weighted:
+            total = sum(g.volume for g in weighted)
+            speed = sum(g.avg_speed * g.volume for g in weighted) / total
+        elif speeds:
+            speed = sum(g.avg_speed for g in speeds) / len(speeds)
+        else:
+            speed = None
+        occupancies = [g.occupancy for g in group if g.occupancy is not None]
+        merged.append(
+            VDLaneReading(
+                ts=ts,
+                vdid=vdid,
+                lane_no=lane_no,
+                avg_speed=speed,
+                volume=sum(volumes) if volumes else None,
+                occupancy=sum(occupancies) / len(occupancies) if occupancies else None,
+            )
+        )
+    return merged
+
+
 async def insert_vd_readings(session, readings: Iterable[VDLaneReading]) -> int:
     """Bulk-insert readings into vd_reading with ON CONFLICT DO NOTHING.
 
-    Returns the number of rows attempted (Postgres' rowcount post-conflict
-    is not reliably reported by asyncpg, so we just log the input size).
+    Same-key lanes are merged first (see merge_lane_collisions). Returns the
+    number of rows actually inserted; rows already stored for that timestamp
+    are not counted.
     """
     rows = [
         {
@@ -222,16 +268,19 @@ async def insert_vd_readings(session, readings: Iterable[VDLaneReading]) -> int:
             "volume": r.volume,
             "occupancy": r.occupancy,
         }
-        for r in readings
+        for r in merge_lane_collisions(readings)
     ]
     if not rows:
         return 0
-    stmt = pg_insert(VDReading).values(rows).on_conflict_do_nothing(
-        index_elements=["ts", "vdid", "lane_no"],
+    stmt = (
+        pg_insert(VDReading)
+        .values(rows)
+        .on_conflict_do_nothing(index_elements=["ts", "vdid", "lane_no"])
+        .returning(VDReading.vdid)
     )
-    await session.execute(stmt)
+    inserted = len((await session.execute(stmt)).all())
     await session.commit()
-    return len(rows)
+    return inserted
 
 
 # ---------- Refresh cycle ----------
