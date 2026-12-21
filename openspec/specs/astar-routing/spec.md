@@ -1,9 +1,7 @@
 ## Purpose
 
-定義 multiagent-service 如何載入路網、將起訖座標對應到路網節點，並以 A* 演算法根據路段的動態權重搜尋最佳路線與替代路線。規劃結果包含各路線的預估車程、距離及沿途測速照相機資訊。
-
+定義 multiagent-service 如何載入路網、將起訖座標投影到可行駛的道路幾何，並以 A* 演算法在遵守小客車轉向限制下，根據路段的動態權重搜尋最佳路線與替代路線。規劃結果包含各路線的預估車程、距離及沿途測速照相機資訊。
 ## Requirements
-
 ### Requirement: In-memory 路網圖載入
 multiagent-service 啟動時 SHALL 從 DB 載入所有 TrafficNode 與 TrafficEdge，建構 in-memory adjacency dict。
 
@@ -17,40 +15,42 @@ multiagent-service 啟動時 SHALL 從 DB 載入所有 TrafficNode 與 TrafficEd
 - **THEN** SHALL 記錄 warning log 並建構空 graph，路徑規劃請求 SHALL 回傳錯誤訊息
 
 ### Requirement: A* 路徑搜尋演算法
-系統 SHALL 實作 A* 演算法，使用 haversine 直線距離除以全路網最高速限作為 heuristic。
+系統 SHALL 在遵守小客車規則的狀態空間中搜尋，使用 haversine 直線距離除以涵蓋動態速度的上界作為可採納 heuristic。
 
 #### Scenario: 找到最短路徑
-- **WHEN** 給定有效的起點 node_id 與終點 node_id
-- **THEN** A* SHALL 回傳從起點到終點的最短路徑（node 序列）與總 cost（小時）
-- **AND** heuristic 函數 SHALL 為 `haversine_km(current, destination) / max_speed_limit_in_graph`
+- **WHEN** 不同來向抵達同一節點而較便宜的來向不能轉入目標道路
+- **THEN** A* SHALL 保留可以完成路徑的合法狀態，回傳搜尋範圍內最低成本合法路徑與總 cost（小時）
 
 #### Scenario: 無可達路徑
-- **WHEN** 起點與終點之間不存在可達路徑
-- **THEN** SHALL 回傳 None 或空路徑
+- **WHEN** 考慮規則後無可達路徑
+- **THEN** A* SHALL 回傳 None 或空路徑，不以額外時間換取違規
 
 ### Requirement: Snap to graph
-系統 SHALL 將任意 GPS 座標 (latitude, longitude) 對應到路網圖上最合適的 node。
+正式規劃 SHALL 將 GPS 投影到最近可供汽車使用的有向道路幾何，不以較高 degree 的遠處路口取代合法位置。
 
-#### Scenario: 找到最近的高 degree node
-- **WHEN** 給定一個 GPS 座標
-- **THEN** SHALL 找到距離最近的 K=3 個 node，並回傳其中 degree（鄰居數量）最高的 node ID
+#### Scenario: 巷內起訖與單行
+- **WHEN** 最近的道路位在巷內或有方向性
+- **THEN** SHALL 依實際折線位置與可行方向進出，雙向道路可選合法方向，恰在端點可使用該路口，不可因無解換至別側道路
+
+#### Scenario: 同路段與路口相鄰
+- **WHEN** 兩點在同一路段或僅使用首尾部分路段
+- **THEN** SHALL 依實走比例計長、計行駛時間並裁切 polyline，保留真實道路 ID；禁止逆行、首尾規避禁轉或收取未到達進口的 CCTV 加時。`coordinates` 對應實體節點，聊天標記以裁切後的 polyline 優先。實際重訪進口每次各收一次，同次多鏡頭只收最大值。
 
 #### Scenario: 路網為空
-- **WHEN** 路網圖無任何 node
-- **THEN** SHALL 回傳錯誤
+- **WHEN** 路網為空、沒有可用道路或超出最大配對距離
+- **THEN** SHALL 回傳錯誤而非任意選點
 
 ### Requirement: Penalty-based top-K 路徑
-系統 SHALL 支援回傳最多 K 條替代路徑，採用 penalty-based re-run 策略。
+系統 SHALL 採用 penalty-based re-run 策略，在相同限制下回傳最多 K 條不同合法路線。
 
 #### Scenario: 成功回傳多條路徑
-- **WHEN** 請求 top-K 路徑（K=3）
-- **THEN** SHALL 先執行 A* 找到最佳路徑，然後將該路徑用過的 edge weight 乘以 penalty_factor (3.0)，再次執行 A*，重複至取得 K 條路徑或無更多可達路徑
-- **AND** 每條路徑的最終 cost SHALL 使用原始 graph weight 重新計算
-- **AND** 回傳結果 SHALL 按真實 cost 由小到大排序
+- **WHEN** 要求備選、擴大 bbox 或生成無 CCTV 對照
+- **THEN** SHALL 使用同一組可用道路、轉向限制及起訖；top-K 既用路段乘 3.0 搜尋替代，按不含替代倍率的真實成本升冪排序
+- **AND** 行駛、途中號誌預設每節點 20 秒及既有方向性 CCTV 加時的明細 SHALL 與搜尋和 ETA 一致，不因對照而重複收費
 
 #### Scenario: 可用路徑不足 K 條
-- **WHEN** 圖中只有不足 K 條不同路徑可達終點
-- **THEN** SHALL 回傳所有找到的路徑，不補空
+- **WHEN** 只有不足 K 條不同合法路徑
+- **THEN** SHALL 只回傳找到的合法路徑，不補空或放寬禁令
 
 ### Requirement: 動態 weight 更新
 系統 SHALL 支援外部模組（Traffic Agent）動態更新 in-memory graph 的 edge weight。
@@ -77,3 +77,4 @@ multiagent-service 啟動時 SHALL 從 DB 載入所有 TrafficNode 與 TrafficEd
 #### Scenario: 成功回傳路徑規劃
 - **WHEN** 給定有效的起點與終點座標
 - **THEN** SHALL 回傳 JSON 結構包含 `routes` 陣列，每條路徑包含 `path`（node 序列）、`edges`（edge 序列）、`road_names`（途經路名）、`estimated_time_min`（預估分鐘數）、`distance_km`（總距離）、`speed_cameras`（沿途測速照相機）
+
