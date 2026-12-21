@@ -138,7 +138,7 @@ def test_first_queued_adds_quarter_cycle_and_no_match_cached(graph, provider, ca
     assert "unmatched" in caplog.text
     assert "unmatched" not in provider.snapshot().cameras
     monkeypatch.setattr("src.agents.queue_overlay.match_approaches", Mock(side_effect=AssertionError))
-    send(provider, "unmatched", at=NOW + timedelta(seconds=1))
+    send(provider, "unmatched", at=NOW + timedelta(seconds=1), approach_bearing_deg=180)
     send(provider, at=NOW + timedelta(seconds=1))
     assert provider.snapshot().edges[11].camera_ids == ("A",)
 
@@ -280,3 +280,29 @@ async def test_periodic_expiry_survives_failure(monkeypatch, caplog):
     assert provider.expire_stale.call_count == 2
     assert "transient" in caplog.text
     sleep.assert_awaited_with(30)
+
+
+@pytest.mark.parametrize("state", ["congested", "offline"])
+def test_corrected_direction_moves_the_delay_without_a_restart(provider, graph, state):
+    send(provider)
+    send(provider, "B", seconds=90)
+    assert graph.get_weight(11) == pytest.approx(0.01 + 120 / 3600)
+    send(provider, state=state, at=NOW + timedelta(seconds=1), approach_bearing_deg=270)
+    snap = provider.snapshot()
+    # B still watches the original approach; A no longer does.
+    assert snap.edges[11].camera_ids == ("B",)
+    assert graph.get_weight(11) == pytest.approx(0.01 + 90 / 3600)
+    assert snap.edges[12].camera_ids == ("A",)
+    assert graph.get_weight(12) == pytest.approx(0.01 + (120 if state == "congested" else 0) / 3600)
+
+
+def test_corrected_position_releases_the_old_approach(provider, graph):
+    send(provider)
+    send(provider, at=NOW + timedelta(seconds=1), latitude=25.01)
+    snap = provider.snapshot()
+    assert graph.get_weight(11) == 0.01 and graph.get_weight(14) == pytest.approx(40 / 3600)
+    assert "A" not in snap.cameras
+    provider.expire_stale(NOW + timedelta(seconds=302))
+    # Back in range: the untouched base is not mistaken for a delayed weight.
+    send(provider, at=NOW + timedelta(seconds=2))
+    assert graph.get_weight(11) == pytest.approx(0.01 + 120 / 3600)

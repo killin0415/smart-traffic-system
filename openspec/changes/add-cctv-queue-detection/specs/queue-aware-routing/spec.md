@@ -35,7 +35,7 @@ handler SHALL 依 `kafka-messaging` 的 `queue.event` 契約驗證 message key �
 - **THEN** 路線規劃結果 SHALL 與本 change 之前相同，回堵欄位 SHALL 為預設值（`queue_delay_min = 0`、`queue_cameras = []`、`queue_baseline = null`）
 
 ### Requirement: 攝影機對應 approach edge
-第一次收到某 `camera_id` 的有效事件時，系統 SHALL 以事件的路口座標，在 60 m 內找最近且 `has_signal = True` 的 node；找不到時改取 60 m 內最近的 node。接著選出所有 `target_node_id` 為該 node、且 `source → target` 方位角與 `approach_bearing_deg` 相差 ≤ 35° 的 edge，作為該攝影機的 approach edge，並快取結果。
+第一次收到某 `camera_id` 的有效事件時，系統 SHALL 以事件的路口座標，在 60 m 內找最近且 `has_signal = True` 的 node；找不到時改取 60 m 內最近的 node。接著選出所有 `target_node_id` 為該 node、且進入路口前最後一段道路幾何（沒有幾何時用 `source → target` 兩端點）的方位角與 `approach_bearing_deg` 相差 ≤ 35° 的 edge，作為該攝影機的 approach edge，並快取結果。之後的有效事件若帶不同的路口座標或 `approach_bearing_deg`，SHALL 移除該攝影機在舊 edge 的加成並重新對應，不需重啟服務；同一 edge 上其他攝影機的加成不受影響。
 
 #### Scenario: 對應成功
 - **WHEN** 路口 node 有一條進入 edge 的方位角為 92°，事件的 `approach_bearing_deg` 為 90°
@@ -48,6 +48,14 @@ handler SHALL 依 `kafka-messaging` 的 `queue.event` 契約驗證 message key �
 #### Scenario: 方位角不符
 - **WHEN** 進入 edge 的方位角為 270°，`approach_bearing_deg` 為 90°
 - **THEN** 該 edge SHALL NOT 被選為 approach edge
+
+#### Scenario: 彎曲的進入路段
+- **WHEN** 進入 edge 的起點到終點連線為 90°，但停止線前最後一段道路為 0°
+- **THEN** SHALL 以 0° 比對，`approach_bearing_deg` 為 90° 的攝影機 SHALL NOT 對應到該 edge
+
+#### Scenario: 校正座標或方向
+- **WHEN** 攝影機 A 已對應 edge 11 並加 120 秒，同一 edge 另有攝影機 B 的 90 秒；A 的下一筆有效事件把方位角由 90° 改為 270°，符合 edge 12
+- **THEN** edge 11 SHALL 立即改加 B 的 90 秒，A 只出現在 edge 12；A 的加成 SHALL 依該事件重新計算
 
 #### Scenario: 對應不到任何 edge
 - **WHEN** 60 m 內沒有 node，或沒有方位角相符的進入 edge
@@ -125,8 +133,8 @@ VD 重算呼叫 `QueueAwareWeightProvider.apply_to_graph()` 時，系統 SHALL �
 ### Requirement: 路線結果附帶回堵資訊
 `plan_optimal_route()` 的每條路線 SHALL 附上以下欄位，且 SHALL 一律輸出（沒有回堵資訊時為預設值）：
 - `time_breakdown`：`driving_seconds`（行駛）、`signal_count`（途中號誌數）、`signal_seconds`（號誌停等）、`queue_seconds`（CCTV 加時）。三項秒數由本次搜尋的原始成本分解，精確至毫秒；`estimated_time_min` 由未四捨五入的總時間換算。
-- `queue_delay_min`：該路線經過的各 edge 的實際加成各計一次（先累加原始值，再換算分鐘、四捨五入至小數點後 2 位），沒有時為 0。`estimated_time_min` SHALL 已包含這段延遲。
-- `queue_cameras`：approach edge 出現在該路線上的攝影機，依路線順序、同一 edge 再按 `camera_id` 排列，每筆包含 `camera_id`、`name`、`latitude`、`longitude`、`state`（`clear` / `queued` / `congested` / `offline` / `stale`）、`traffic_level`（`light` / `moderate` / `heavy` / `null`）、`consecutive_uncleared`、`approach_edge_id`（該路線對應的進入路段 ID）、`penalty_seconds`（該路段勝者實際貢獻的秒數，保留至毫秒，其他鏡頭為 0）、`penalty_min`（同一加成換算分鐘，取小數 2 位）、`cycles`（0–2 筆，欄位同 `queue.event`）、`snapshot_url`（可為 `null`）、`observed_at`、`approach_coordinates`（該路線實際經過的那條 approach edge 的形狀，`[lat, lng]` 陣列；有 edge 幾何時用幾何，否則用兩端點）。
+- `queue_delay_min`：該路線每次抵達加成中的進口各計一次，同次有多支攝影機時只取最大值（先累加原始值，再換算分鐘、四捨五入至小數點後 2 位），沒有時為 0。因禁轉而重複經過同一進口時，每次都計入，與 A* 及 `route_cost_hours()` 的成本一致。`estimated_time_min` SHALL 已包含這段延遲。
+- `queue_cameras`：approach edge 出現在該路線上的攝影機，依路線順序、同一 edge 再按 `camera_id` 排列，每筆包含 `camera_id`、`name`、`latitude`、`longitude`、`state`（`clear` / `queued` / `congested` / `offline` / `stale`）、`traffic_level`（`light` / `moderate` / `heavy` / `null`）、`consecutive_uncleared`、`approach_edge_id`（該路線對應的進入路段 ID）、`penalty_seconds`（該路段勝者實際貢獻的秒數，重複經過時為各次合計，保留至毫秒，其他鏡頭為 0）、`penalty_min`（同一加成換算分鐘，取小數 2 位）、`cycles`（0–2 筆，欄位同 `queue.event`）、`snapshot_url`（可為 `null`）、`observed_at`、`approach_coordinates`（該路線實際經過的那條 approach edge 的形狀，`[lat, lng]` 陣列；有 edge 幾何時用幾何，否則用兩端點）。
 - `offline` 與 `stale` 的 `queue_cameras` 項目 SHALL 保留最後的 `observed_at`，但 `penalty_seconds`、`penalty_min` 與 `consecutive_uncleared` 為 0、`cycles=[]`、`snapshot_url=null`。
 
 #### Scenario: 途中號誌與 CCTV 分列

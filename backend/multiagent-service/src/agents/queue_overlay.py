@@ -98,6 +98,10 @@ def _positive(name: str, default: float) -> float:
     return value
 
 
+def _site(event: QueueEvent) -> tuple[float, float, float]:
+    return event.latitude, event.longitude, event.approach_bearing_deg
+
+
 def _utcnow():
     return datetime.now(UTC)
 
@@ -144,6 +148,12 @@ class QueueAwareWeightProvider:
                 self._base[eid] = self.graph.get_weight(eid)
             self._cameras.setdefault(eid, set()).add(cid)
 
+    def _unmap(self, cid: str) -> None:
+        """Leave the old approaches; other cameras there keep their delay."""
+        for eid in self._approaches.pop(cid, ()):
+            self._cameras[eid].discard(cid)
+            self._update(eid)
+
     def _update(self, eid: int) -> None:
         penalty, winner = 0.0, None
         ids = tuple(sorted(self._cameras[eid]))
@@ -169,6 +179,9 @@ class QueueAwareWeightProvider:
             return
         if age_s > self.stale_s:
             return
+        if previous is not None and _site(previous) != _site(event):
+            # Recalibration restarts only cctv-service, not this process.
+            self._unmap(cid)
         if cid not in self._approaches:
             self._map(event)
         self._latest[cid] = event
