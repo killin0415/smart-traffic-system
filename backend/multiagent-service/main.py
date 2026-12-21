@@ -3,11 +3,13 @@ Multiagent Service - Main Entry Point
 Runs FastAPI (HTTP) + Kafka consumer concurrently.
 """
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 import uvicorn
 
 _parents = Path(__file__).resolve().parents
@@ -19,17 +21,22 @@ if _env_path is not None and _env_path.exists():
             key, _, value = line.partition("=")
             os.environ.setdefault(key.strip(), value.strip())
 
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+
 from src.agents.chat_agent import build_chat_agent_from_env
-from src.agents.parking import run_periodic_parking_refresh
+from src.agents.parking import parking_source_status, run_periodic_parking_refresh
 from src.agents.queue_overlay import QueueAwareWeightProvider, run_periodic_queue_expiry
 from src.agents.routing import RoadGraph
 from src.agents.vd_traffic import run_periodic_vd_refresh
 from src.agents.weight_provider import TaipeiWeightProvider
 from src.db import async_session, get_session
 from src.db.seed_taipei import seed_parking_lots
-from src.db.speed_camera import seed_speed_cameras
+from src.db.speed_camera import seed_speed_cameras, speed_camera_status
 from src.kafka import runtime as kafka_runtime
-from src.kafka.consumer import start_kafka_consumer
+from src.kafka.consumer import consumer_status, start_kafka_consumer
 
 
 @asynccontextmanager
@@ -98,10 +105,40 @@ app = FastAPI(
 )
 
 
+@app.get("/health/live")
+async def liveness_check():
+    """Liveness: the process is up and serving HTTP."""
+    return {"status": "alive", "service": "multiagent-service"}
+
+
 @app.get("/health")
 async def health_check():
-    """HTTP health check endpoint."""
-    return {"status": "healthy", "service": "multiagent-service"}
+    """Readiness: 200 only when requests can actually be answered — the road
+    graph is loaded and the Kafka consumer is running with partitions of
+    every subscribed topic assigned. 503 otherwise (still starting, or the
+    consumer died and is being restarted)."""
+    graph = kafka_runtime.get_graph()
+    consumer = consumer_status()
+    checks = {
+        "road_graph": graph is not None and bool(graph.nodes),
+        "kafka_consumer": consumer["ready"],
+    }
+    ready = all(checks.values())
+    body = {
+        "status": "healthy" if ready else "starting",
+        "service": "multiagent-service",
+        "checks": checks,
+        "kafka": {
+            "assigned_partitions": consumer["assigned_partitions"],
+            "restarts": consumer["restarts"],
+        },
+        # Informational: degraded data sources don't block readiness.
+        "data": {
+            "parking": parking_source_status(),
+            "speed_cameras": speed_camera_status(),
+        },
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=body)
 
 
 if __name__ == "__main__":

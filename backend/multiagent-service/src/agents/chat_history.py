@@ -31,13 +31,36 @@ class ChatHistoryStore:
         self._ttl_seconds = ttl_seconds
 
     async def load(self, session_id: str) -> list[dict]:
-        """Load chat history in oldest-to-newest order."""
+        """Load chat history in oldest-to-newest order.
+
+        Entries that aren't a JSON object with a user/assistant role and a
+        string content are skipped one by one, so a single corrupt entry
+        doesn't wipe out the rest of the conversation.
+        """
         try:
             entries = await self._redis.lrange(_key(session_id), 0, -1)
-            return [json.loads(entry) for entry in entries]
         except (redis.exceptions.RedisError, ConnectionError) as exc:
-            logger.warning("failed to load chat history for session_id=%s: %s", session_id, exc)
+            logger.warning("failed to load chat history: %s", type(exc).__name__)
             return []
+        history: list[dict] = []
+        skipped = 0
+        for entry in entries:
+            try:
+                item = json.loads(entry)
+            except (json.JSONDecodeError, TypeError, UnicodeDecodeError):
+                skipped += 1
+                continue
+            if (
+                isinstance(item, dict)
+                and item.get("role") in ("user", "assistant")
+                and isinstance(item.get("content"), str)
+            ):
+                history.append({"role": item["role"], "content": item["content"]})
+            else:
+                skipped += 1
+        if skipped:
+            logger.warning("skipped %d malformed chat history entries", skipped)
+        return history
 
     async def append_turn(self, session_id: str, user_content: str, assistant_content: str) -> None:
         """Append one user/assistant turn and retain only the latest max_turns."""
@@ -54,7 +77,7 @@ class ChatHistoryStore:
             pipe.expire(key, self._ttl_seconds)
             await pipe.execute()
         except (redis.exceptions.RedisError, ConnectionError) as exc:
-            logger.warning("failed to append chat history for session_id=%s: %s", session_id, exc)
+            logger.warning("failed to append chat history: %s", type(exc).__name__)
 
 
 def _parse_env_int(name: str, default: int) -> int:

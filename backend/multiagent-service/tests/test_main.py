@@ -71,17 +71,70 @@ async def test_lifespan_shares_one_provider_and_awaits_shutdown(monkeypatch, exc
     assert all(task.cancelled() for task in workers)
 
 
+def _ready_consumer():
+    return {"running": True, "topics": ["route.request"], "ready": True,
+            "assigned_partitions": ["route.request[0]"], "restarts": 0, "last_error": None}
+
+
+def _graph_with_nodes():
+    from unittest.mock import MagicMock
+    g = MagicMock()
+    g.nodes = {1: object()}
+    return g
+
+
 @pytest.mark.asyncio
-async def test_health_endpoint_returns_healthy():
-    """GET /health should return status healthy."""
+async def test_health_endpoint_returns_healthy_when_ready():
+    """GET /health returns 200 healthy once graph + consumer assignment are ready."""
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/health")
+    with patch("main.consumer_status", return_value=_ready_consumer()), \
+         patch("main.kafka_runtime.get_graph", return_value=_graph_with_nodes()):
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/health")
 
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "healthy"
     assert data["service"] == "multiagent-service"
+    # Data-source health is reported but does not gate readiness.
+    assert set(data["data"]) == {"parking", "speed_cameras"}
+    assert "fresh" in data["data"]["parking"]
+    assert "min_expected" in data["data"]["speed_cameras"]
+
+
+@pytest.mark.asyncio
+async def test_health_endpoint_503_until_consumer_has_partitions():
+    """Cold start: graph loaded but partitions not yet assigned -> 503."""
+    not_ready = {**_ready_consumer(), "ready": False, "assigned_partitions": []}
+    transport = ASGITransport(app=app)
+    with patch("main.consumer_status", return_value=not_ready), \
+         patch("main.kafka_runtime.get_graph", return_value=_graph_with_nodes()):
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/health")
+
+    assert response.status_code == 503
+    assert response.json()["checks"] == {"road_graph": True, "kafka_consumer": False}
+
+
+@pytest.mark.asyncio
+async def test_health_endpoint_503_without_graph():
+    transport = ASGITransport(app=app)
+    with patch("main.consumer_status", return_value=_ready_consumer()), \
+         patch("main.kafka_runtime.get_graph", return_value=None):
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/health")
+
+    assert response.status_code == 503
+    assert response.json()["checks"]["road_graph"] is False
+
+
+@pytest.mark.asyncio
+async def test_liveness_endpoint_always_ok():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/health/live")
+    assert response.status_code == 200
+    assert response.json()["status"] == "alive"
 
 
 @pytest.mark.asyncio

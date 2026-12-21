@@ -143,6 +143,7 @@ def _apply_schema(host: str, port: int) -> None:
                 name       TEXT,
                 ref        TEXT,
                 lanes      TEXT,
+                tags       hstore,  -- osm2pgsql --hstore: every tag without a column
                 way        geometry(LineString, 3857)
             );
             CREATE TABLE IF NOT EXISTS planet_osm_point (
@@ -173,6 +174,26 @@ def _apply_schema(host: str, port: int) -> None:
                ST_Transform(ST_SetSRID(ST_MakeLine(
                    ST_MakePoint(121.5650, 25.0340),
                    ST_MakePoint(121.5660, 25.0350)
+               ), 4326), 3857));
+            """
+        )
+        # Car-access filter (review #03): busways and private roads stay out,
+        # an explicit motorcar=yes overrides access=no.
+        cur.execute(
+            """
+            INSERT INTO planet_osm_line (osm_id, highway, oneway, name, tags, way)
+            VALUES
+              (1003, 'busway', 'no', 'Bus Only', NULL,
+               ST_Transform(ST_SetSRID(ST_MakeLine(
+                   ST_MakePoint(121.5700, 25.0400), ST_MakePoint(121.5710, 25.0410)
+               ), 4326), 3857)),
+              (1004, 'residential', 'no', 'Private Rd', 'access=>private'::hstore,
+               ST_Transform(ST_SetSRID(ST_MakeLine(
+                   ST_MakePoint(121.5720, 25.0420), ST_MakePoint(121.5730, 25.0430)
+               ), 4326), 3857)),
+              (1005, 'residential', 'no', 'Allowed Rd', 'access=>no,motorcar=>yes'::hstore,
+               ST_Transform(ST_SetSRID(ST_MakeLine(
+                   ST_MakePoint(121.5740, 25.0440), ST_MakePoint(121.5750, 25.0450)
                ), 4326), 3857));
             """
         )
@@ -307,6 +328,9 @@ async def test_lifespan_starts_and_wires_runtime(timescale_container, monkeypatc
         # Graph has nodes + edges from the synthetic OSM fixture.
         assert len(graph.nodes) >= 1, f"graph.nodes empty: {len(graph.nodes)}"
         assert len(graph.edges) >= 1, f"graph.edges empty: {len(graph.edges)}"
+        names = {e.road_name for e in graph.edges.values()}
+        assert "Allowed Rd" in names
+        assert not names & {"Bus Only", "Private Rd"}, names
 
         # WeightProvider applied non-zero weights to the graph.
         any_nonzero_weight = any(
@@ -371,9 +395,27 @@ async def test_lifespan_health_endpoint_reachable_after_startup(
     stub_agent.is_available = False
     monkeypatch.setattr(main_module, "build_chat_agent_from_env", lambda: stub_agent)
 
-    transport = ASGITransport(app=main_module.app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # AsyncClient with ASGITransport drives the lifespan automatically.
-        resp = await client.get("/health")
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "healthy", "service": "multiagent-service"}
+    ready_consumer = {
+        "running": True, "topics": ["route.request"],
+        "assigned_partitions": ["route.request[0]"], "ready": True,
+        "restarts": 0, "last_error": None,
+    }
+
+    # ASGITransport does not run the lifespan; drive it explicitly.
+    async with main_module.lifespan(main_module.app):
+        transport = ASGITransport(app=main_module.app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            assert (await client.get("/health/live")).status_code == 200
+
+            # Graph loaded but the (fake) consumer never got partitions: not ready.
+            resp = await client.get("/health")
+            assert resp.status_code == 503
+            assert resp.json()["checks"] == {"road_graph": True, "kafka_consumer": False}
+
+            monkeypatch.setattr(main_module, "consumer_status", lambda: ready_consumer)
+            resp = await client.get("/health")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["status"] == "healthy"
+            assert body["service"] == "multiagent-service"
+            assert body["checks"] == {"road_graph": True, "kafka_consumer": True}
