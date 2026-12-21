@@ -49,6 +49,12 @@ interface RouteSlice {
   setDestText(text: string): void
 }
 
+interface StatusSlice {
+  /** null = not checked yet; false = backend still starting / unreachable. */
+  serviceReady: boolean | null
+  setServiceReady(ready: boolean): void
+}
+
 interface ChatSlice {
   messages: ChatMessage[]
   sessionId: string
@@ -67,7 +73,7 @@ interface UiSlice {
   setFocusedInput(focused: FocusedInput): void
 }
 
-export type AppState = RouteSlice & ChatSlice & UiSlice
+export type AppState = RouteSlice & ChatSlice & UiSlice & StatusSlice
 
 export function formatPoint(point: [number, number]): string {
   return `${point[0].toFixed(5)}, ${point[1].toFixed(5)}`
@@ -201,6 +207,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         ? state
         : { destText: text, destMarker: null, ...clearedRoute(state) },
     )
+  },
+
+  serviceReady: null,
+  setServiceReady(ready) {
+    set({ serviceReady: ready })
   },
 
   messages: [],

@@ -5,6 +5,7 @@ import RouteSummary from './components/RouteSummary'
 import ChatPanel from './components/ChatPanel'
 import ThemeToggle from './components/ThemeToggle'
 import Toast from './components/Toast'
+import ServiceStatusBanner from './components/ServiceStatusBanner'
 
 export default function App() {
   return (
@@ -15,6 +16,7 @@ export default function App() {
         </h1>
         <ThemeToggle />
       </header>
+      <ServiceStatusBanner />
       <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 md:flex-row md:overflow-hidden">
         <aside className="contents shrink-0 flex-col gap-3 md:flex md:w-[360px] md:overflow-y-auto">
           <RouteForm />
