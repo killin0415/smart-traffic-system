@@ -196,6 +196,10 @@ npm run build          # full production build → dist/
   per signal. On nine routes compared with Google Maps on 2026-12-22, all were
   within ±50% (mean absolute gap 18%), but congested trips can be
   underestimated. See `references/taipei-opendata-rebuild-implementation.md`.
+- **Chat guesses place coordinates.** The model estimates the coordinates of
+  the places you name instead of geocoding them, so a wrong guess can miss the
+  road network. "西門町到松山機場" was placed on the airport's airside roads and
+  returned no route. Address search and map clicks are not affected.
 - **Address search is explicit** (Enter / 搜尋 button), not autocomplete: the
   public Nominatim service forbids autocomplete use.
 - **Parking availability is only offered while fresh.** Readings older than

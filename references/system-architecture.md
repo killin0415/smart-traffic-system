@@ -41,8 +41,8 @@ flowchart LR
     end
 
     subgraph bootstrap["Bootstrap / One-shot Jobs"]
-        data_init["data-init container<br/>osm2pgsql + graph build<br/>VD static seed + snapping"]
-        scripts["scripts/<br/>build_graph_from_osm.sql<br/>seed_vd_static.py<br/>post_build_snap_vd.sql"]
+        data_init["data-init container<br/>restore snapshot or build from OSM<br/>graph + turn rules + VD in one transaction"]
+        scripts["scripts/<br/>load_car_graph.sh<br/>build_car_graph.py, car_*.sql<br/>post_build_snap_vd.sql"]
         osm_cache["osm_data volume<br/>taiwan-latest.osm.pbf cache"]
     end
 
