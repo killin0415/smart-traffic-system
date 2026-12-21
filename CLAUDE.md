@@ -10,7 +10,7 @@
 
 ## 適用範圍
 
-`backend/multiagent-service/` 使用 `uv`（venv 在 `backend/multiagent-service/.venv/`，pyproject 在同目錄）。在該目錄下執行 `uv run ...` 即會自動用正確的 venv，不需要手動 activate。
+`backend/multiagent-service/` 與 `backend/cctv-service/` 都使用 `uv`（各自有 `pyproject.toml`、`uv.lock` 與 `.venv/`）。在各自的目錄下執行 `uv run ...` 即會自動用正確的 venv，不需要手動 activate。
 
 ## OpenSpec 工作流：propose / apply 完成後自動 review
 
@@ -18,8 +18,8 @@
 
 - `opsx:propose` / `openspec-propose`
 - `opsx:apply` / `openspec-apply-change`
-- `opsx:ff`（一次 propose 全套 artifacts）
-- `opsx:continue`（產下一個 artifact）
+- `opsx:ff` / `openspec-ff-change`（一次 propose 全套 artifacts）
+- `opsx:continue` / `openspec-continue-change`（產下一個 artifact）
 
 ### Review 規則
 
@@ -32,11 +32,17 @@
 - 測試 / 範圍數量算式是否合理
 - 即使 `openspec validate --strict` 通過，仍要看 spec 文字本身是否清楚
 
-**apply 完成後** → 派 `superpowers:code-reviewer` sub-agent，傳入 change 資料夾路徑與 diff 範圍（`git diff <base>..HEAD`），要求驗證：
+**apply 完成後** → 派 `general-purpose` sub-agent，套用 superpowers `requesting-code-review` skill 的 `code-reviewer.md` 範本，傳入 change 資料夾路徑與下述審查範圍，要求驗證：
 
 - 實作是否符合 change artifacts 的 spec / tasks
 - 是否遵守本專案規則（特別是 Python `uv` 規則：不能出現 `.venv/Scripts/python.exe`、`.venv/bin/python`、手動 `pip install`）
 - 是否有缺漏的測試、未處理的 task
+
+審查範圍要包含還沒 commit 的內容，因為 review 在 commit 之前進行：
+
+- 用 `git diff <base> -- <這個 change 動到的路徑>` 取代範本裡的 `git diff <base>..<head>`，後者看不到未 commit 的修改。`<base>` 是這個 change 開始實作前的 commit
+- `git diff` 不會列出未追蹤的新檔案，要把路徑另外列給 sub-agent 直接讀
+- 工作區若有不屬於這個 change 的未提交修改，要告訴 sub-agent 略過
 
 ### 結果呈現
 
@@ -45,3 +51,9 @@
 ### 例外
 
 只有當使用者該次明確說「skip review」/「不用 review」/「直接 commit」時才跳過。沒說就一律跑。
+
+## Serena
+
+- 開始改程式前，先呼叫 Serena 的 `initial_instructions`。專案會依工作目錄自動啟用，不需要（也沒有）`activate_project`
+- 找符號、查引用、以整個函數或類別為單位修改時，優先用 Serena
+- 只改幾行、改非程式檔（文件、設定、SQL），或 Serena 無法使用時，可以用內建的 Read / Edit。這條優先於 Serena 自帶說明中不准用內建工具的規定

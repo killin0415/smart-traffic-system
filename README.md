@@ -137,4 +137,4 @@ npm run build          # full production build → dist/
 
 Active changes live under `openspec/changes/<change-name>/`. Use the
 `/opsx:*` skills to propose, continue, apply, and archive changes — see
-`openspec/AGENTS.md` for details.
+`CLAUDE.md` for the review required after propose and apply.
