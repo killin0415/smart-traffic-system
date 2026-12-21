@@ -423,6 +423,16 @@ async def session_factory(_pg_container):
 
     # Seed synthetic Taipei-shaped fixture data.
     await _seed_fixture_data(factory)
+    # This fixture has no OSM manoeuvres. Publish this explicitly rather than
+    # falling back to an unrestricted graph whenever a real DB lacks metadata.
+    import asyncpg
+    conn = await asyncpg.connect(raw_url)
+    try:
+        await conn.execute((_INIT_DB_DIR / "07-car-routing.sql").read_text(encoding="utf-8"))
+        from tests.car_fixture import fixture_args
+        await conn.execute("SELECT publish_car_policy($1,$2,$3::jsonb)", *fixture_args())
+    finally:
+        await conn.close()
 
     yield factory
 
@@ -467,7 +477,8 @@ async def test_plan_optimal_route_e2e_returns_routes_with_required_fields(
         )
 
     # Top-level shape.
-    assert set(out.keys()) == {"routes", "error"}, out
+    assert set(out.keys()) == {"routes", "error", "queue_baseline"}, out
+    assert out["queue_baseline"] is None
     assert out["error"] is None, out["error"]
 
     # Acceptance criterion: ≥ 1 route.
@@ -478,6 +489,7 @@ async def test_plan_optimal_route_e2e_returns_routes_with_required_fields(
     # (`estimated_minutes` in the OpenSpec prose is `estimated_time_min` in the
     # actual `RouteItem` schema; we assert the real field name.)
     for route in out["routes"]:
+        assert route["queue_delay_min"] == 0 and route["queue_cameras"] == []
         assert "estimated_time_min" in route
         assert "speed_cameras" in route
         assert "parking_suggestions" in route
@@ -524,7 +536,8 @@ async def test_plan_optimal_route_e2e_unreachable_origin_returns_empty_routes(
             k=3,
         )
 
-    assert set(out.keys()) == {"routes", "error"}
+    assert set(out.keys()) == {"routes", "error", "queue_baseline"}
+    assert out["queue_baseline"] is None
     # Sensible empty payload: either no routes at all (the contract this
     # test cares about) OR an error string populated.
     if out["routes"]:

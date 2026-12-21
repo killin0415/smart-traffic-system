@@ -26,9 +26,23 @@ class GeocodeControllerTest {
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build()
     }
 
+    private fun stubReply(json: String) {
+        whenever(pendingRequestStore.request(any(), any(), any())).thenAnswer { inv ->
+            inv.getArgument<() -> Any?>(2).invoke()
+            json
+        }
+    }
+
+    private fun stubFailure(error: Throwable) {
+        whenever(pendingRequestStore.request(any(), any(), any())).thenAnswer { inv ->
+            inv.getArgument<() -> Any?>(2).invoke()
+            throw error
+        }
+    }
+
     @Test
     fun `GET geocode should return 200 with results when agent responds`() {
-        whenever(pendingRequestStore.await(any(), eq(30))).thenReturn(
+        stubReply(
             """{
               "correlation_id":"c1",
               "results":[
@@ -47,7 +61,7 @@ class GeocodeControllerTest {
             jsonPath("$.results[0].displayName") { value("台北車站") }
         }
 
-        verify(pendingRequestStore).register(any())
+        verify(pendingRequestStore).request(any(), any(), any())
         verify(geocodeRequestProducer).send(any(), eq("台北車站"), eq("台北"), eq(5))
     }
 
@@ -77,7 +91,7 @@ class GeocodeControllerTest {
 
     @Test
     fun `GET geocode should clamp limit above 10 down to 10`() {
-        whenever(pendingRequestStore.await(any(), eq(30))).thenReturn(
+        stubReply(
             """{"correlation_id":"c1","results":[]}"""
         )
 
@@ -93,7 +107,7 @@ class GeocodeControllerTest {
 
     @Test
     fun `GET geocode should clamp limit below 1 up to 1`() {
-        whenever(pendingRequestStore.await(any(), eq(30))).thenReturn(
+        stubReply(
             """{"correlation_id":"c1","results":[]}"""
         )
 
@@ -109,7 +123,7 @@ class GeocodeControllerTest {
 
     @Test
     fun `GET geocode should return 504 when agent times out`() {
-        whenever(pendingRequestStore.await(any(), any())).thenAnswer { throw TimeoutException("timeout") }
+        stubFailure(TimeoutException("timeout"))
 
         mockMvc.get("/api/v1/geocode") {
             param("q", "台北")

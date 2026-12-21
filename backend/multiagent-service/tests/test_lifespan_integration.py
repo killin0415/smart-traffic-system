@@ -18,9 +18,9 @@ The test asserts:
   * `kafka_runtime.get_graph()` returns a populated RoadGraph (nodes >= 1,
     edges >= 1).
   * `kafka_runtime.get_weight_provider()` returns a non-None
-    TaipeiWeightProvider with `apply_to_graph` callable.
+    QueueAwareWeightProvider wrapping the real TaipeiWeightProvider.
   * Edge weights have been set (non-zero) by `weight_provider.apply_to_graph`.
-  * Background tasks (kafka, vd, parking) were created.
+  * Background tasks (kafka, vd, parking, queue expiry) were created.
   * Shutdown cancels the background tasks and prints the shutdown banner.
 
 Mark: `pytest -m integration`. Requires Docker + image already pulled.
@@ -143,6 +143,7 @@ def _apply_schema(host: str, port: int) -> None:
                 name       TEXT,
                 ref        TEXT,
                 lanes      TEXT,
+                tags       hstore,  -- osm2pgsql --hstore: every tag without a column
                 way        geometry(LineString, 3857)
             );
             CREATE TABLE IF NOT EXISTS planet_osm_point (
@@ -173,6 +174,26 @@ def _apply_schema(host: str, port: int) -> None:
                ST_Transform(ST_SetSRID(ST_MakeLine(
                    ST_MakePoint(121.5650, 25.0340),
                    ST_MakePoint(121.5660, 25.0350)
+               ), 4326), 3857));
+            """
+        )
+        # Car-access filter (review #03): busways and private roads stay out,
+        # an explicit motorcar=yes overrides access=no.
+        cur.execute(
+            """
+            INSERT INTO planet_osm_line (osm_id, highway, oneway, name, tags, way)
+            VALUES
+              (1003, 'busway', 'no', 'Bus Only', NULL,
+               ST_Transform(ST_SetSRID(ST_MakeLine(
+                   ST_MakePoint(121.5700, 25.0400), ST_MakePoint(121.5710, 25.0410)
+               ), 4326), 3857)),
+              (1004, 'residential', 'no', 'Private Rd', 'access=>private'::hstore,
+               ST_Transform(ST_SetSRID(ST_MakeLine(
+                   ST_MakePoint(121.5720, 25.0420), ST_MakePoint(121.5730, 25.0430)
+               ), 4326), 3857)),
+              (1005, 'residential', 'no', 'Allowed Rd', 'access=>no,motorcar=>yes'::hstore,
+               ST_Transform(ST_SetSRID(ST_MakeLine(
+                   ST_MakePoint(121.5740, 25.0440), ST_MakePoint(121.5750, 25.0450)
                ), 4326), 3857));
             """
         )
@@ -219,6 +240,9 @@ def _apply_schema(host: str, port: int) -> None:
             """,
             (ts_recent, ts_recent),
         )
+
+        from tests.car_fixture import fixture_args
+        cur.execute("SELECT publish_car_policy(%s,%s,%s::jsonb)", fixture_args())
 
         # Sanity check: graph should be non-empty.
         cur.execute("SELECT COUNT(*) FROM traffic_node;")
@@ -295,13 +319,18 @@ async def test_lifespan_starts_and_wires_runtime(timescale_container, monkeypatc
         graph = kafka_runtime.get_graph()
         wp = kafka_runtime.get_weight_provider()
         assert graph is not None, "kafka_runtime.get_graph() should be populated"
-        assert wp is not None, "kafka_runtime.get_weight_provider() should be populated"
+        assert isinstance(wp, main_module.QueueAwareWeightProvider)
+        assert isinstance(wp.inner, main_module.TaipeiWeightProvider)
+        assert wp.graph is graph
         assert kafka_runtime.get_session_factory() is not None
         assert kafka_runtime.get_loop() is not None
 
         # Graph has nodes + edges from the synthetic OSM fixture.
         assert len(graph.nodes) >= 1, f"graph.nodes empty: {len(graph.nodes)}"
         assert len(graph.edges) >= 1, f"graph.edges empty: {len(graph.edges)}"
+        names = {e.road_name for e in graph.edges.values()}
+        assert "Allowed Rd" in names
+        assert not names & {"Bus Only", "Private Rd"}, names
 
         # WeightProvider applied non-zero weights to the graph.
         any_nonzero_weight = any(
@@ -314,10 +343,10 @@ async def test_lifespan_starts_and_wires_runtime(timescale_container, monkeypatc
         # Background tasks created by lifespan.
         new_tasks = asyncio.all_tasks() - tasks_before
         task_names = {t.get_name() for t in new_tasks if not t.done()}
-        # At least 3 new tasks should exist: kafka, vd refresher, parking refresher.
-        assert len(new_tasks) >= 3, (
-            f"expected >= 3 new background tasks, got {len(new_tasks)}: {task_names}"
-        )
+        assert {"kafka", "vd-refresh", "parking-refresh", "queue-expiry"} <= task_names
+        expiry = next(t for t in new_tasks if t.get_name() == "queue-expiry")
+        assert expiry.get_coro().__name__ == "run_periodic_queue_expiry"
+        assert not expiry.done()
 
     # --- Shutdown side: lifespan ran the cleanup branch ---
     out = capsys.readouterr().out
@@ -325,6 +354,7 @@ async def test_lifespan_starts_and_wires_runtime(timescale_container, monkeypatc
     assert "[Multiagent Service] Shutdown complete." in out
 
     # All background tasks created by lifespan should now be done (cancelled).
+    assert expiry.cancelled()
     leftover = asyncio.all_tasks() - tasks_before
     leftover_alive = [t for t in leftover if not t.done()]
     assert not leftover_alive, f"background tasks still alive after shutdown: {leftover_alive}"
@@ -365,9 +395,27 @@ async def test_lifespan_health_endpoint_reachable_after_startup(
     stub_agent.is_available = False
     monkeypatch.setattr(main_module, "build_chat_agent_from_env", lambda: stub_agent)
 
-    transport = ASGITransport(app=main_module.app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # AsyncClient with ASGITransport drives the lifespan automatically.
-        resp = await client.get("/health")
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "healthy", "service": "multiagent-service"}
+    ready_consumer = {
+        "running": True, "topics": ["route.request"],
+        "assigned_partitions": ["route.request[0]"], "ready": True,
+        "restarts": 0, "last_error": None,
+    }
+
+    # ASGITransport does not run the lifespan; drive it explicitly.
+    async with main_module.lifespan(main_module.app):
+        transport = ASGITransport(app=main_module.app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            assert (await client.get("/health/live")).status_code == 200
+
+            # Graph loaded but the (fake) consumer never got partitions: not ready.
+            resp = await client.get("/health")
+            assert resp.status_code == 503
+            assert resp.json()["checks"] == {"road_graph": True, "kafka_consumer": False}
+
+            monkeypatch.setattr(main_module, "consumer_status", lambda: ready_consumer)
+            resp = await client.get("/health")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["status"] == "healthy"
+            assert body["service"] == "multiagent-service"
+            assert body["checks"] == {"road_graph": True, "kafka_consumer": True}

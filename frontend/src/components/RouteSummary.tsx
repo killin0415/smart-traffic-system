@@ -1,4 +1,38 @@
+import { formatSeconds, isActive } from '../lib/queueOverlay'
 import { useAppStore } from '../store'
+import type { RouteItem } from '../types/api'
+
+function TimeDetails({ route }: { route: RouteItem }) {
+  const times = route.timeBreakdown
+  if (!times) return null
+  const { drivingSeconds, signalCount, signalSeconds, queueSeconds } = times
+  const signalDetail = signalCount > 0
+    ? `${signalCount} 個 × ${Number((signalSeconds / signalCount).toFixed(2))} 秒 = ${signalSeconds} 秒`
+    : '0 個'
+  const cameraDetail = queueSeconds > 0 || route.queueCameras?.some(isActive)
+    ? formatSeconds(queueSeconds)
+    : '沿線無有效判讀'
+
+  return (
+    <dl
+      aria-label="車程明細"
+      className="mt-3 grid grid-cols-[1fr_auto] items-baseline gap-x-2 gap-y-1.5 border-y border-slate-200 py-2 text-xs tabular-nums dark:border-slate-700"
+    >
+      <dt>行駛</dt>
+      <dd className="text-right font-medium">{(drivingSeconds / 60).toFixed(2)} 分鐘</dd>
+      <dt>
+        號誌停等
+        <span className="ml-1.5 inline-block text-slate-500 dark:text-slate-400">{signalDetail}</span>
+      </dt>
+      <dd className="text-right font-medium">{(signalSeconds / 60).toFixed(2)} 分鐘</dd>
+      <dt>
+        CCTV 加時
+        <span className="ml-1.5 inline-block text-slate-500 dark:text-slate-400">{cameraDetail}</span>
+      </dt>
+      <dd className="text-right font-medium">{(queueSeconds / 60).toFixed(2)} 分鐘</dd>
+    </dl>
+  )
+}
 
 export default function RouteSummary() {
   const currentRoute = useAppStore((s) => s.currentRoute)
@@ -15,7 +49,8 @@ export default function RouteSummary() {
   )
   const route = currentRoute.routes[safeIndex]
   const distanceKm = route.distanceKm.toFixed(1)
-  const timeMin = Math.round(route.estimatedTimeMin)
+  const timeMin = route.timeBreakdown ? route.estimatedTimeMin.toFixed(2) : Math.round(route.estimatedTimeMin)
+  const delay = route.queueDelayMin ?? 0
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm dark:border-slate-700 dark:bg-slate-800">
@@ -51,6 +86,11 @@ export default function RouteSummary() {
         <div>
           <dt className="text-xs text-slate-500 dark:text-slate-400">預估時間</dt>
           <dd className="font-semibold">{timeMin} 分鐘</dd>
+          {!route.timeBreakdown && delay > 0 && (
+            <dd className="mt-0.5 text-xs font-medium text-red-700 dark:text-red-300">
+              含路口回堵 +{formatSeconds(delay * 60)}
+            </dd>
+          )}
         </div>
         <div>
           <dt className="text-xs text-slate-500 dark:text-slate-400">測速照相</dt>
@@ -58,9 +98,15 @@ export default function RouteSummary() {
         </div>
         <div>
           <dt className="text-xs text-slate-500 dark:text-slate-400">建議停車場</dt>
-          <dd className="font-semibold">{route.parkingSuggestions.length} 處</dd>
+          <dd className="font-semibold">
+            {route.parkingStatus === 'unavailable'
+              ? '即時資料暫缺'
+              : `${route.parkingSuggestions.length} 處`}
+          </dd>
         </div>
       </dl>
+
+      <TimeDetails route={route} />
 
       {route.roadNames.length > 0 && (
         <div className="mt-3 text-xs text-slate-500 dark:text-slate-400">

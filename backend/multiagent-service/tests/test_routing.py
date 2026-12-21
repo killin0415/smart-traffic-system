@@ -269,10 +269,12 @@ async def test_plan_optimal_route_response_shape_success():
             k=3,
         )
 
-    assert set(out.keys()) == {"routes", "error"}
+    assert set(out.keys()) == {"routes", "error", "queue_baseline"}
+    assert out["queue_baseline"] is None
     assert out["error"] is None
     assert len(out["routes"]) >= 1
     r0 = out["routes"][0]
+    assert r0["queue_delay_min"] == 0 and r0["queue_cameras"] == []
     for key in ("path", "edges", "road_names",
                 "estimated_time_min", "distance_km",
                 "speed_cameras", "parking_suggestions"):
@@ -548,6 +550,7 @@ async def test_road_graph_builds_reverse_adjacency():
             self.max_speed_kmh = max_speed_kmh
             self.oneway = oneway
             self.road_name = road_name
+            self.osm_way_id = self.geojson = None
 
     nodes = [_TN(1, 25.0, 121.500), _TN(2, 25.0, 121.510), _TN(3, 25.0, 121.520)]
     # New-model: non-oneway A↔B is two separate edges (101 fwd, 102 rev).
@@ -563,6 +566,9 @@ async def test_road_graph_builds_reverse_adjacency():
     def make_result(items):
         result = MagicMock()
         result.scalars.return_value.all.return_value = items
+        result.all.return_value = items
+        from tests.car_fixture import fixture_policy
+        result.scalar_one_or_none.return_value = fixture_policy()
         return result
 
     async def fake_execute(_query):

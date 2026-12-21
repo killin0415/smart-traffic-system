@@ -1,0 +1,102 @@
+name: CI - Stack smoke test
+
+# Brings the compose stack up from a clean checkout: data-init must restore
+# the shipped snapshot (no full OSM build), main-service must turn healthy
+# only once it can really answer, and the first route request after that must
+# succeed. Then the DB container is re-created on the same volume, and the
+# data must still be there.
+
+on:
+  push:
+    branches: [master, develop]
+    paths:
+      - 'backend/**'
+      - 'infra/**'
+      - 'scripts/**'
+      - '.github/workflows/ci-stack-smoke.yml'
+  pull_request:
+    branches: [master, develop]
+    paths:
+      - 'backend/**'
+      - 'infra/**'
+      - 'scripts/**'
+      - '.github/workflows/ci-stack-smoke.yml'
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      COMPOSE: docker compose -f infra/docker-compose.yml --env-file .env
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare .env (no real secrets; route requests don't call the LLM)
+        run: |
+          cp .env.example .env
+          sed -i 's/^DEEPSEEK_API_KEY=.*/DEEPSEEK_API_KEY=ci-dummy/' .env
+
+      - name: Build images
+        run: $COMPOSE build data-init multiagent-service main-service
+
+      - name: Start backend stack
+        run: $COMPOSE up -d timescaledb redis zookeeper kafka kafka-init data-init multiagent-service main-service
+
+      - name: data-init restored the snapshot (no full build)
+        run: |
+          for i in $(seq 1 60); do
+            state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' stm_data_init 2>/dev/null || true)
+            [[ "$state" == exited* ]] && break
+            sleep 5
+          done
+          docker logs stm_data_init > data-init.log 2>&1
+          cat data-init.log
+          [[ "$state" == "exited 0" ]]
+          grep -q "restoring car graph snapshot" data-init.log
+          grep -q "car graph publication complete" data-init.log
+          if grep -q "building car graph from" data-init.log; then echo "full OSM build ran"; exit 1; fi
+
+      - name: Wait for main-service readiness
+        run: |
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/health || true)
+            [[ "$code" == "200" ]] && exit 0
+            sleep 5
+          done
+          curl -s http://localhost:8081/health || true
+          exit 1
+
+      - name: First route request after readiness succeeds
+        run: |
+          body='{"originLat":25.0478,"originLng":121.5170,"destLat":25.0337,"destLng":121.5645,"topK":2}'
+          resp=$(curl -fsS -X POST http://localhost:8081/api/v1/route -H 'Content-Type: application/json' -d "$body")
+          echo "$resp" | head -c 600; echo
+          echo "$resp" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r.get("routes"), r; assert len(r["routes"][0]["polyline"]) > 1'
+
+      - name: Input validation answers 400
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8081/api/v1/route \
+            -H 'Content-Type: application/json' \
+            -d '{"originLat":95,"originLng":121.5,"destLat":25.03,"destLng":121.56,"topK":2}')
+          [[ "$code" == "400" ]]
+
+      - name: DB survives container re-creation on the same volume
+        run: |
+          q() { docker exec traffic_db psql -U admin -d traffic_data -tA -c "$1"; }
+          before=$(q "SELECT count(*) FROM traffic_node")
+          $COMPOSE up -d --force-recreate --no-deps timescaledb
+          for i in $(seq 1 30); do docker exec traffic_db pg_isready -U admin -d traffic_data && break; sleep 2; done
+          after=$(q "SELECT count(*) FROM traffic_node")
+          echo "traffic_node before=$before after=$after"
+          [[ "$before" -gt 1000 && "$before" == "$after" ]]
+          # A second data-init run must recognise the completed state.
+          $COMPOSE run --rm --no-deps data-init 2>&1 | tee rerun.log
+          grep -q "verified existing car graph" rerun.log
+
+      - name: Logs on failure
+        if: failure()
+        run: $COMPOSE logs --no-color --tail 200
+
+      - name: Tear down
+        if: always()
+        run: $COMPOSE down -v

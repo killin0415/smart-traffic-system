@@ -1,3 +1,8 @@
+> **暫緩（2026-12-22）**：目前路網的 ETA 已通過 ±50% 驗收（台北車站 → 101 為 14.5 分，Google Maps 18 分；共量測 9 組路線），所以先不做。若要重啟，請先改寫任務：
+> - 本文與 tasks 修改的 `build_graph_from_osm.sql` 已不是正式建圖流程，現在是 `src/road_rules/`、`scripts/build_car_graph.py` 與 `scripts/car_import.sql`。
+> - 改動建圖後必須重新匯出 data-init 快照。
+> - 下方的 7.6 分是舊路網的數字，要重新量測基準。
+
 ## Why
 
 `fix-osm-graph-topology` 修好了 graph topology 後實測：原失敗座標 `(25.0478,121.5170) → (25.0337,121.5645)` 現在會回 3 條 route。但 Google Maps 對同一條路（也走市民大道高架）日間給 **18 min**、深夜給 **8 min**；我的 A* 給 **7.6 min**。差不多就是「Google 的深夜值」。

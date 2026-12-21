@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import {
   MapContainer,
   Marker,
@@ -10,7 +10,9 @@ import {
 } from 'react-leaflet'
 import L from 'leaflet'
 import { useAppStore } from '../store'
-import type { RouteItem } from '../types/api'
+import { cameraStatus, queueOverlay } from '../lib/queueOverlay'
+import { routeShape } from '../lib/routeShape'
+import type { QueueCamera } from '../types/api'
 
 const DEFAULT_CENTER: [number, number] = [25.0478, 121.517]
 const DEFAULT_ZOOM = 14
@@ -35,30 +37,37 @@ const DEST_ICON = makeColoredIcon('#7c3aed')
 const CAMERA_ICON = makeColoredIcon('#dc2626')
 const PARKING_ICON = makeColoredIcon('#16a34a')
 
-function getSelectedRoute(
-  currentRoute: ReturnType<typeof useAppStore.getState>['currentRoute'],
-  index: number,
-): RouteItem | null {
-  if (!currentRoute || currentRoute.routes.length === 0) return null
-  const safeIndex = Math.min(Math.max(0, index), currentRoute.routes.length - 1)
-  return currentRoute.routes[safeIndex] ?? null
+function queueIcon(camera: QueueCamera) {
+  // Only a local color token goes into divIcon HTML, never API text.
+  const { color } = cameraStatus(camera)
+  return L.divIcon({
+    className: 'stm-queue-marker',
+    iconSize: [34, 34],
+    iconAnchor: [17, 17],
+    html: `<svg aria-hidden="true" width="34" height="34" viewBox="0 0 34 34">
+      <circle cx="17" cy="17" r="15" fill="${color}" stroke="white" stroke-width="2.5"/>
+      <rect x="8.5" y="11" width="13" height="12" rx="2.5" fill="white" stroke="#0f172a"/>
+      <circle cx="15" cy="17" r="3.5" fill="#0f172a"/>
+      <path d="M21.5 14 26 11.5v11L21.5 20z" fill="white" stroke="#0f172a"/>
+    </svg>`,
+  })
 }
 
-function RouteFitter() {
+function RouteFitter({ overlay }: { overlay: ReturnType<typeof queueOverlay> }) {
   const map = useMap()
-  const currentRoute = useAppStore((s) => s.currentRoute)
-  const selectedRouteIndex = useAppStore((s) => s.selectedRouteIndex)
-  const route = getSelectedRoute(currentRoute, selectedRouteIndex)
 
   useEffect(() => {
-    if (!route || route.coordinates.length === 0) return
-    const bounds = L.latLngBounds(
-      route.coordinates.map(([lat, lng]) => L.latLng(lat, lng)),
-    )
+    const bounds = L.latLngBounds([...routeShape(overlay.route), ...overlay.baselineShape])
+    for (const camera of overlay.cameras) {
+      bounds.extend([camera.latitude, camera.longitude])
+    }
+    for (const camera of overlay.delayed) {
+      for (const point of camera.approachCoordinates) bounds.extend(point)
+    }
     if (bounds.isValid()) {
       map.fitBounds(bounds, { padding: [40, 40] })
     }
-  }, [map, route])
+  }, [map, overlay])
 
   return null
 }
@@ -87,25 +96,43 @@ export default function MapView() {
   const selectedRouteIndex = useAppStore((s) => s.selectedRouteIndex)
   const originMarker = useAppStore((s) => s.originMarker)
   const destMarker = useAppStore((s) => s.destMarker)
+  const selectCamera = useAppStore((s) => s.setSelectedQueueCameraId)
 
-  const route = getSelectedRoute(currentRoute, selectedRouteIndex)
-  const polylinePositions =
-    route?.coordinates.map(([lat, lng]) => [lat, lng] as [number, number]) ??
-    []
+  const overlay = useMemo(
+    () => queueOverlay(currentRoute, selectedRouteIndex),
+    [currentRoute, selectedRouteIndex],
+  )
+  const { route, cameras, delayed, baselineShape } = overlay
+  const polylinePositions = routeShape(route)
+
+  function selectOnClick(id: string) {
+    return (event: L.LeafletMouseEvent) => {
+      L.DomEvent.stopPropagation(event.originalEvent)
+      selectCamera(id)
+    }
+  }
 
   return (
     <MapContainer
       center={DEFAULT_CENTER}
       zoom={DEFAULT_ZOOM}
       scrollWheelZoom
-      className="h-full w-full"
+      className="isolate h-full w-full"
     >
       <TileLayer
         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
         url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
       />
       <MapClickHandler />
-      <RouteFitter />
+      <RouteFitter overlay={overlay} />
+
+      {baselineShape.length > 1 && (
+        <Polyline
+          positions={baselineShape}
+          interactive={false}
+          pathOptions={{ color: '#475569', weight: 4, opacity: 0.85, dashArray: '8 7' }}
+        />
+      )}
 
       {polylinePositions.length > 1 && (
         <Polyline
@@ -113,6 +140,36 @@ export default function MapView() {
           pathOptions={{ color: '#2563eb', weight: 5, opacity: 0.85 }}
         />
       )}
+
+      {delayed.map((camera, i) => (
+        <Polyline
+          key={`approach-${camera.approachEdgeId ?? camera.cameraId + '-' + i}`}
+          positions={camera.approachCoordinates}
+          bubblingMouseEvents={false}
+          pathOptions={{ color: cameraStatus(camera).color, weight: 9, opacity: 0.9 }}
+          eventHandlers={{ click: selectOnClick(camera.cameraId) }}
+        />
+      ))}
+
+      {cameras.map((camera) => (
+        <Marker
+          key={`queue-${camera.cameraId}-${camera.state}-${camera.trafficLevel ?? ''}`}
+          title={`${camera.name}：${cameraStatus(camera).label}`}
+          position={[camera.latitude, camera.longitude]}
+          icon={queueIcon(camera)}
+          zIndexOffset={500}
+          bubblingMouseEvents={false}
+          eventHandlers={{
+            click: selectOnClick(camera.cameraId),
+            keydown: ({ originalEvent }) => {
+              if (originalEvent.key === 'Enter' || originalEvent.key === ' ') {
+                L.DomEvent.stop(originalEvent)
+                selectCamera(camera.cameraId)
+              }
+            },
+          }}
+        />
+      ))}
 
       {originMarker && (
         <Marker position={originMarker} icon={ORIGIN_ICON}>

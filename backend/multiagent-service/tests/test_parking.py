@@ -1,200 +1,144 @@
 """Pure unit tests for src.agents.parking + query_parking_near_destination.
 
-No real DB, no real network.
+No real DB, no real network. Feed fixtures are synthetic: made-up IDs,
+names and coordinates in the TCMSV XML shape.
 """
 
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
+from src.agents import parking
 from src.agents.parking import (
+    ParkingFeedError,
     ParkingReading,
     fetch_parking_availability,
     insert_parking_readings,
-    parse_parking_payload,
+    parking_source_status,
+    parse_parking_availability_xml,
+    parse_parking_desc_xml,
+    parse_update_time,
     run_periodic_parking_refresh,
 )
-from src.agents.routing import query_parking_near_destination
+from src.agents.routing import _parking_for_destination, query_parking_near_destination
+
+TW = timezone(timedelta(hours=8))
+
+DESC_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<DATA>
+    <UPDATETIME>Sat Dec 19 22:50:00 CST 2026</UPDATETIME>
+    <PARK>
+        <ID>TPE9001</ID>
+        <NAME>測試停車場甲</NAME>
+        <ADDRESS>測試路1號</ADDRESS>
+        <TEL>0000-0000</TEL>
+        <TW97X>302000.5</TW97X>
+        <TW97Y>2771000.25</TW97Y>
+        <TOTALCAR>120</TOTALCAR>
+        <TOTALMOTOR>0</TOTALMOTOR>
+    </PARK>
+    <PARK>
+        <ID>TPE9002U01</ID>
+        <NAME>測試停車場乙</NAME>
+        <TW97X>303000</TW97X>
+        <TW97Y>2772000</TW97Y>
+        <TOTALCAR>-9</TOTALCAR>
+    </PARK>
+    <PARK><ID>TPE9003</ID><NAME>沒有座標</NAME><TW97X></TW97X><TW97Y>2772000</TW97Y></PARK>
+    <PARK><ID>TPE9004</ID><TW97X>0</TW97X><TW97Y>0</TW97Y></PARK>
+    <PARK><ID></ID><TW97X>303000</TW97X><TW97Y>2772000</TW97Y></PARK>
+</DATA>
+"""
+
+AVAIL_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<DATA>
+    <UPDATETIME>Sat Dec 19 22:50:00 CST 2026</UPDATETIME>
+    <PARK><ID>TPE9001</ID><AVAILABLECAR>42</AVAILABLECAR><AVAILABLEMOTOR>-9</AVAILABLEMOTOR></PARK>
+    <PARK><ID>TPE9002U01</ID><AVAILABLECAR>-9</AVAILABLECAR><AVAILABLEMOTOR>3</AVAILABLEMOTOR></PARK>
+    <PARK><ID>TPE9005</ID><AVAILABLECAR>abc</AVAILABLECAR></PARK>
+</DATA>
+"""
 
 
-# ---------- parse_parking_payload ----------
+# ---------- parsing ----------
 
 
-def test_parse_payload_happy_path_data_taipei_shape():
-    """Happy-path with a 'FareInfo' dict so the buggy precedence still resolves
-    `availablecar`. See test_parse_payload_bug_availablecar_dropped_without_fareinfo
-    for the production bug.
-    """
-    payload = {
-        "result": {
-            "limit": 1000,
-            "offset": 0,
-            "count": 2,
-            "results": [
-                {
-                    "id": "1",
-                    "name": "Lot One",
-                    "totalcar": "200",
-                    "totalmot": "10",
-                    "availablecar": "47",
-                    "availablemot": "3",
-                    # Workaround: presence of FareInfo dict satisfies the
-                    # `if isinstance(row.get("FareInfo"), dict)` gate that
-                    # currently shadows the entire avail_car expression.
-                    "FareInfo": {},
-                },
-                {
-                    "id": "2",
-                    "name": "Lot Two",
-                    "availablecar": "0",
-                    "availablemot": "0",
-                    "FareInfo": {},
-                },
-            ],
-        }
-    }
-    out = parse_parking_payload(payload)
-    assert len(out) == 2
-    assert out[0].lot_id == 1
-    assert out[0].available_car == 47
-    assert out[0].available_motor == 3
-    assert out[1].lot_id == 2
-    assert out[1].available_car == 0
-    assert out[1].available_motor == 0
+def test_parse_update_time_reads_taiwan_cst():
+    ts = parse_update_time("Sat Dec 19 22:50:00 CST 2026")
+    assert ts == datetime(2026, 12, 19, 22, 50, tzinfo=TW)
+    assert ts.utcoffset() == timedelta(hours=8)
 
 
-def test_parse_payload_availablecar_works_without_fareinfo():
-    """Regression guard for the operator-precedence bug previously in
-    parse_parking_payload.
-
-    The earlier code parsed as `(a or b or c) if isinstance(...) else None`,
-    so when the row had `availablecar` directly (no `FareInfo` wrapper) the
-    value was silently dropped. Fix wraps the FareInfo branch in parens so
-    the `or` chain short-circuits on `availablecar` first.
-    """
-    payload = {
-        "result": {
-            "results": [
-                {"id": "1", "availablecar": "47", "availablemot": "3"},
-            ]
-        }
-    }
-    out = parse_parking_payload(payload)
-    assert len(out) == 1
-    assert out[0].available_car == 47
-    assert out[0].available_motor == 3
+@pytest.mark.parametrize("value", [None, "", "yesterday", "Sat Foo 19 22:50:00 CST 2026"])
+def test_parse_update_time_rejects_garbage(value):
+    assert parse_update_time(value) is None
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {},
-        {"result": {}},
-        {"results": "not a list"},
-        {"result": {"results": "not a list"}},
-        {"result": {"results": ["not a dict", 42, None]}},
-        "not even a dict",
-        None,
-    ],
-)
-def test_parse_payload_bad_shapes_returns_empty(payload):
-    assert parse_parking_payload(payload) == []  # type: ignore[arg-type]
+def test_parse_desc_keeps_string_ids_and_tw97_coordinates():
+    lots = parse_parking_desc_xml(DESC_XML.encode("utf-8"))
+    assert [lot.source_id for lot in lots] == ["TPE9001", "TPE9002U01"]
+    first = lots[0]
+    assert first.name == "測試停車場甲"
+    assert first.address == "測試路1號"
+    assert (first.tw97x, first.tw97y) == (302000.5, 2771000.25)
+    assert (first.total_car, first.total_motor) == (120, 0)
+    assert lots[1].total_car is None  # -9 sentinel means "no data"
 
 
-def test_parse_payload_skips_rows_with_non_int_id():
-    payload = {
-        "result": {
-            "results": [
-                {"id": "abc", "availablecar": "5"},
-                {"id": None, "availablecar": "10"},
-                {"id": "42", "availablecar": "1"},
-            ]
-        }
-    }
-    out = parse_parking_payload(payload)
-    assert len(out) == 1
-    assert out[0].lot_id == 42
+def test_parse_availability_stamps_feed_time_not_fetch_time():
+    readings = parse_parking_availability_xml(AVAIL_XML)
+    assert [r.source_id for r in readings] == ["TPE9001", "TPE9002U01", "TPE9005"]
+    assert {r.ts for r in readings} == {datetime(2026, 12, 19, 22, 50, tzinfo=TW)}
+    assert (readings[0].available_car, readings[0].available_motor) == (42, None)
+    assert (readings[1].available_car, readings[1].available_motor) == (None, 3)
+    assert readings[2].available_car is None
 
 
-def test_parse_payload_treats_negative_availablecar_as_none():
-    payload = {
-        "result": {
-            "results": [
-                {"id": "1", "availablecar": "-1", "availablemot": "-2"},
-            ]
-        }
-    }
-    out = parse_parking_payload(payload)
-    assert len(out) == 1
-    assert out[0].available_car is None
-    assert out[0].available_motor is None
+def test_parse_availability_without_updatetime_is_rejected():
+    body = "<DATA><PARK><ID>TPE9001</ID><AVAILABLECAR>5</AVAILABLECAR></PARK></DATA>"
+    with pytest.raises(ParkingFeedError):
+        parse_parking_availability_xml(body)
+    fallback = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert parse_parking_availability_xml(body, fallback_ts=fallback)[0].ts == fallback
 
 
-def test_parse_payload_uses_provided_timestamp():
-    ts = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-    payload = {"result": {"results": [{"id": "5", "availablecar": "1"}]}}
-    out = parse_parking_payload(payload, ts=ts)
-    assert out[0].ts == ts
+@pytest.mark.parametrize("body", ["", "not xml", "[]", "<DATA><PARK>"])
+def test_parse_rejects_malformed_feeds(body):
+    with pytest.raises(ParkingFeedError):
+        parse_parking_desc_xml(body)
 
 
-def test_parse_payload_accepts_top_level_results_key():
-    """Fallback shape: payload['results'] (no 'result' wrapper).
-
-    NOTE: Same FareInfo precedence bug as the happy-path test — we add
-    `FareInfo: {}` to keep available_car parsing intact. See
-    test_parse_payload_bug_availablecar_dropped_without_fareinfo.
-    """
-    payload = {"results": [{"id": "9", "availablecar": "12", "FareInfo": {}}]}
-    out = parse_parking_payload(payload)
-    assert len(out) == 1
-    assert out[0].lot_id == 9
-    assert out[0].available_car == 12
-
-
-# ---------- fetch_parking_availability ----------
+# ---------- fetching ----------
 
 
 @pytest.mark.asyncio
-async def test_fetch_parking_availability_passes_through_parsed_list():
-    # FareInfo workaround for the parse_parking_payload precedence bug —
-    # see test_parse_payload_bug_availablecar_dropped_without_fareinfo.
-    payload = {
-        "result": {
-            "results": [
-                {"id": "1", "availablecar": "5", "availablemot": "1", "FareInfo": {}},
-                {"id": "2", "availablecar": "10", "FareInfo": {}},
-            ]
-        }
-    }
+async def test_fetch_parking_availability_parses_response_body():
     response = MagicMock()
+    response.content = AVAIL_XML.encode("utf-8")
     response.raise_for_status = MagicMock()
-    response.json = MagicMock(return_value=payload)
-
     client = MagicMock()
     client.get = AsyncMock(return_value=response)
 
     out = await fetch_parking_availability(client=client, url="http://example/test")
 
     client.get.assert_awaited_once_with("http://example/test")
-    response.raise_for_status.assert_called_once()
-    assert len(out) == 2
-    assert out[0].lot_id == 1
-    assert out[0].available_car == 5
+    assert len(out) == 3 and all(isinstance(r, ParkingReading) for r in out)
 
 
 @pytest.mark.asyncio
 async def test_fetch_parking_availability_propagates_http_errors():
+    request = httpx.Request("GET", "http://x")
     response = MagicMock()
     response.raise_for_status = MagicMock(
-        side_effect=httpx.HTTPStatusError("boom", request=MagicMock(), response=MagicMock())
+        side_effect=httpx.HTTPStatusError(
+            "500", request=request, response=httpx.Response(500, request=request)
+        )
     )
-    response.json = MagicMock(return_value={})
-
     client = MagicMock()
     client.get = AsyncMock(return_value=response)
 
@@ -205,101 +149,232 @@ async def test_fetch_parking_availability_propagates_http_errors():
 # ---------- insert_parking_readings ----------
 
 
+def _result(rows):
+    r = MagicMock()
+    r.all = MagicMock(return_value=rows)
+    return r
+
+
 @pytest.mark.asyncio
 async def test_insert_parking_readings_empty_returns_zero_no_execute():
     session = MagicMock()
     session.execute = AsyncMock()
     session.commit = AsyncMock()
 
-    n = await insert_parking_readings(session, [])
-
-    assert n == 0
+    assert await insert_parking_readings(session, []) == 0
     session.execute.assert_not_awaited()
     session.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_insert_parking_readings_executes_and_commits_for_rows():
+async def test_insert_parking_readings_maps_source_ids_and_counts_real_inserts():
+    ts = datetime(2026, 12, 19, 22, 50, tzinfo=TW)
+    readings = [
+        ParkingReading(ts=ts, source_id="TPE9001", available_car=10, available_motor=2),
+        ParkingReading(ts=ts, source_id="TPE9002U01", available_car=None, available_motor=None),
+        ParkingReading(ts=ts, source_id="TPE-UNKNOWN", available_car=7, available_motor=0),
+    ]
     session = MagicMock()
-    session.execute = AsyncMock()
+    # 1st call: source_id -> id map. 2nd: INSERT ... RETURNING (one row was a duplicate).
+    session.execute = AsyncMock(
+        side_effect=[_result([("TPE9001", 11), ("TPE9002U01", 12)]), _result([(11,)])]
+    )
     session.commit = AsyncMock()
 
-    ts = datetime(2025, 1, 1, tzinfo=timezone.utc)
-    readings = [
-        ParkingReading(ts=ts, lot_id=1, available_car=10, available_motor=2),
-        ParkingReading(ts=ts, lot_id=2, available_car=None, available_motor=None),
-    ]
-    n = await insert_parking_readings(session, readings)
+    inserted = await insert_parking_readings(session, readings)
 
-    assert n == 2
-    session.execute.assert_awaited_once()
+    assert inserted == 1
+    stmt = session.execute.await_args_list[1].args[0]
+    params = stmt.compile().params
+    lot_ids = {v for k, v in params.items() if k.startswith("lot_id")}
+    assert lot_ids == {11, 12}  # unknown lot skipped, ids mapped to the surrogate
     session.commit.assert_awaited_once()
 
 
-# ---------- run_periodic_parking_refresh ----------
+@pytest.mark.asyncio
+async def test_insert_parking_readings_unknown_lots_only_skips_insert():
+    ts = datetime(2026, 12, 19, tzinfo=TW)
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=_result([]))
+    session.commit = AsyncMock()
+
+    n = await insert_parking_readings(
+        session, [ParkingReading(ts=ts, source_id="TPE0001", available_car=1, available_motor=0)]
+    )
+
+    assert n == 0
+    session.execute.assert_awaited_once()  # only the id lookup
+    session.commit.assert_not_awaited()
+
+
+# ---------- refresh loop + source health ----------
+
+
+class _Ctx:
+    def __init__(self, session):
+        self.session = session
+
+    async def __aenter__(self):
+        return self.session
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+@pytest.fixture
+def reset_status(monkeypatch):
+    monkeypatch.setattr(parking, "_status", {
+        "last_attempt_at": None, "last_success_at": None, "feed_time": None,
+        "readings": 0, "inserted": 0, "last_error": None,
+    })
 
 
 @pytest.mark.asyncio
-async def test_run_periodic_parking_refresh_loops_and_survives_errors():
-    """Patch fetch to raise on iteration 1 (HTTPError caught), return data on
-    iteration 2 (insert called), and cancel on iteration 3."""
+async def test_run_periodic_parking_refresh_loops_and_survives_errors(reset_status):
+    """Iteration 1 fails (HTTPError, recorded), iteration 2 stores data,
+    the third sleep cancels the loop."""
+    ts = datetime.now(TW)
     session = MagicMock()
-    session.execute = AsyncMock()
-    session.commit = AsyncMock()
-
-    class _Ctx:
-        async def __aenter__(self_inner):
-            return session
-
-        async def __aexit__(self_inner, exc_type, exc, tb):
-            return False
-
-    def factory():
-        return _Ctx()
-
-    ts = datetime(2025, 1, 1, tzinfo=timezone.utc)
-
     iteration = {"i": 0}
 
     async def _fake_fetch():
         iteration["i"] += 1
         if iteration["i"] == 1:
             raise httpx.HTTPError("boom")
-        if iteration["i"] == 2:
-            return [ParkingReading(ts=ts, lot_id=1, available_car=5, available_motor=0)]
-        # Iteration 3+: empty list (still completes loop body, no insert).
-        return []
+        return [ParkingReading(ts=ts, source_id="TPE9001", available_car=5, available_motor=0)]
 
-    sleep_calls = {"n": 0}
+    sleeps = {"n": 0}
 
     async def _fast_sleep(_secs):
-        sleep_calls["n"] += 1
-        if sleep_calls["n"] >= 3:
+        sleeps["n"] += 1
+        if sleeps["n"] == 1:
+            assert parking._status["last_error"] == "HTTPError"
+        if sleeps["n"] >= 3:
             raise asyncio.CancelledError
 
-    with patch("src.agents.parking.fetch_parking_availability", new=AsyncMock(side_effect=_fake_fetch)), \
+    with patch.object(parking, "fetch_parking_availability", new=AsyncMock(side_effect=_fake_fetch)), \
+         patch.object(parking, "count_source_lots", new=AsyncMock(return_value=1)), \
+         patch.object(parking, "insert_parking_readings", new=AsyncMock(return_value=1)) as ins, \
+         patch.object(parking, "seed_parking_lots", new=AsyncMock()) as seed, \
          patch("src.agents.parking.asyncio.sleep", new=_fast_sleep):
         with pytest.raises(asyncio.CancelledError):
-            await run_periodic_parking_refresh(factory, interval_seconds=300)
+            await run_periodic_parking_refresh(lambda: _Ctx(session), interval_seconds=300)
 
-    # Three iterations executed.
-    assert iteration["i"] >= 3
-    # Insert only happened in iteration 2.
-    session.execute.assert_awaited_once()
-    session.commit.assert_awaited_once()
+    assert iteration["i"] == 3
+    assert ins.await_count == 2
+    seed.assert_not_awaited()
+    status = parking_source_status()
+    assert status["fresh"] is True
+    assert status["last_error"] is None
+    assert (status["readings"], status["inserted"]) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_refresh_retries_static_seed_while_lot_table_is_empty(reset_status):
+    ts = datetime.now(TW)
+    session = MagicMock()
+    with patch.object(parking, "fetch_parking_availability", new=AsyncMock(return_value=[
+            ParkingReading(ts=ts, source_id="TPE9001", available_car=5, available_motor=0)])), \
+         patch.object(parking, "count_source_lots", new=AsyncMock(return_value=0)), \
+         patch.object(parking, "insert_parking_readings", new=AsyncMock(return_value=0)), \
+         patch.object(parking, "seed_parking_lots", new=AsyncMock(return_value=0)) as seed:
+        await parking.refresh_parking_once(lambda: _Ctx(session))
+    seed.assert_awaited_once_with(session)
+
+
+def test_source_status_goes_stale_when_feed_time_stops_moving(reset_status):
+    now = datetime(2026, 12, 19, 23, 0, tzinfo=TW)
+    parking._status["feed_time"] = now - timedelta(minutes=5)
+    assert parking_source_status(now)["fresh"] is True
+    parking._status["feed_time"] = now - timedelta(days=7)
+    assert parking_source_status(now)["fresh"] is False
 
 
 @pytest.mark.asyncio
 async def test_run_periodic_parking_refresh_propagates_cancellation():
     """asyncio.CancelledError escapes the except block (re-raised)."""
-    factory = MagicMock()  # never used: fetch raises immediately.
 
     async def _cancelled():
         raise asyncio.CancelledError
 
-    with patch("src.agents.parking.fetch_parking_availability", new=AsyncMock(side_effect=_cancelled)):
+    with patch.object(parking, "fetch_parking_availability", new=AsyncMock(side_effect=_cancelled)):
         with pytest.raises(asyncio.CancelledError):
-            await run_periodic_parking_refresh(factory, interval_seconds=1)
+            await run_periodic_parking_refresh(MagicMock(), interval_seconds=1)
+
+
+# ---------- seeding ----------
+
+
+@pytest.mark.asyncio
+async def test_seed_skips_when_source_lots_exist():
+    session = MagicMock()
+    with patch.object(parking, "ensure_parking_schema", new=AsyncMock()), \
+         patch.object(parking, "count_source_lots", new=AsyncMock(return_value=1790)), \
+         patch.object(parking, "fetch_parking_lots_static", new=AsyncMock()) as fetch:
+        assert await parking.seed_parking_lots(session) == 0
+    fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_seed_survives_feed_errors(reset_status):
+    session = MagicMock()
+    with patch.object(parking, "ensure_parking_schema", new=AsyncMock()), \
+         patch.object(parking, "count_source_lots", new=AsyncMock(return_value=0)), \
+         patch.object(parking, "fetch_parking_lots_static",
+                      new=AsyncMock(side_effect=ParkingFeedError("bad"))), \
+         patch.object(parking, "upsert_parking_lots", new=AsyncMock()) as upsert:
+        assert await parking.seed_parking_lots(session) == 0
+    upsert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_upsert_sends_tw97_coordinates_for_postgis_conversion():
+    session = MagicMock()
+    session.execute = AsyncMock()
+    session.commit = AsyncMock()
+    lots = parse_parking_desc_xml(DESC_XML)
+
+    assert await parking.upsert_parking_lots(session, lots) == 2
+
+    sql, rows = session.execute.await_args.args
+    assert "3826" in str(sql) and "4326" in str(sql)
+    assert "ON CONFLICT (source_id)" in str(sql)
+    assert rows[0]["source_id"] == "TPE9001"
+    assert (rows[0]["x"], rows[0]["y"]) == (302000.5, 2771000.25)
+
+
+# ---------- parking status on routes ----------
+
+
+@pytest.mark.asyncio
+async def test_parking_status_tells_no_data_from_no_space():
+    session = MagicMock()
+    with patch("src.agents.routing.query_parking_near_destination",
+               new=AsyncMock(return_value=[{"id": 1}])):
+        assert await _parking_for_destination(session, 25.0, 121.5) == ([{"id": 1}], "ok")
+    with patch("src.agents.routing.query_parking_near_destination", new=AsyncMock(return_value=[])), \
+         patch("src.agents.routing.parking_data_fresh", new=AsyncMock(return_value=True)):
+        assert await _parking_for_destination(session, 25.0, 121.5) == ([], "none_nearby")
+    with patch("src.agents.routing.query_parking_near_destination", new=AsyncMock(return_value=[])), \
+         patch("src.agents.routing.parking_data_fresh", new=AsyncMock(return_value=False)):
+        assert await _parking_for_destination(session, 25.0, 121.5) == ([], "unavailable")
+    with patch("src.agents.routing.query_parking_near_destination",
+               new=AsyncMock(side_effect=RuntimeError("db down"))):
+        assert await _parking_for_destination(session, 25.0, 121.5) == ([], "unavailable")
+
+
+@pytest.mark.asyncio
+async def test_query_parking_passes_max_age_to_sql():
+    result = MagicMock()
+    result.all = MagicMock(return_value=[])
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=result)
+
+    await query_parking_near_destination(session, lat=25.05, lng=121.55, max_age_minutes=15)
+
+    sql, params = session.execute.await_args.args
+    assert params["max_age_min"] == 15
+    assert "make_interval(mins => :max_age_min)" in str(sql)
 
 
 # ---------- query_parking_near_destination ----------

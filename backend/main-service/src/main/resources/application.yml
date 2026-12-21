@@ -41,3 +41,8 @@ spring:
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
+
+# Readiness (/health) also asks multiagent-service whether it is ready.
+# Blank disables that check.
+multiagent:
+  health-url: ${MULTIAGENT_HEALTH_URL:http://localhost:8000/health}

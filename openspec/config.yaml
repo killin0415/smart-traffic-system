@@ -6,10 +6,10 @@ context: |
   - Keep technical terms like "API", "REST", "GraphQL" in English
   - Code examples and file paths remain in English
 
-  Tech stack: Kotlin, Spring boot 4.0, Python, FastAPI, TypeScript, React
-  Database: TimescaleDB, Elastic Search, Redis
-  infra: Kafka, docker, k8s 
-  Agent Service: Gemini API, YOLO
+  Tech stack: Kotlin, Spring Boot 4.0, Python, FastAPI, TypeScript, React, Leaflet
+  Database: TimescaleDB (with PostGIS), Redis
+  infra: Kafka, Docker Compose
+  Agent Service: DeepSeek API (chat agent), YOLO (CCTV queue detection)
   Python project manager: uv
 
 # Project context (optional)

@@ -5,21 +5,29 @@ on:
     branches: [master, develop]
     paths:
       - 'backend/multiagent-service/**'
+      - 'infra/**'
+      - 'scripts/**'
+      - '.github/workflows/ci-multiagent-service.yml'
   pull_request:
     branches: [master, develop]
     paths:
       - 'backend/multiagent-service/**'
+      - 'infra/**'
+      - 'scripts/**'
+      - '.github/workflows/ci-multiagent-service.yml'
 
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend/multiagent-service
 
     services:
+      # Same image as docker-compose (TimescaleDB + PostGIS); the plain
+      # timescaledb image has no PostGIS, so the schema could not load.
       timescaledb:
-        image: timescale/timescaledb:latest-pg14
+        image: timescale/timescaledb-ha:pg14-all
         env:
           POSTGRES_USER: admin
           POSTGRES_PASSWORD: secret
@@ -30,40 +38,49 @@ jobs:
           --health-cmd "pg_isready -U admin -d traffic_data"
           --health-interval 10s
           --health-timeout 5s
-          --health-retries 5
-      redis:
-        image: redis:alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+          --health-retries 10
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
       - name: Install uv
         uses: astral-sh/setup-uv@v4
+        with:
+          version: '0.8.11'
 
-      - name: Install dependencies
-        run: uv sync --all-extras
+      - name: Check uv.lock is committed and in sync
+        run: uv lock --check
 
-      - name: Initialize DB schema
+      - name: Install dependencies (from the lock)
+        run: uv sync --locked --all-extras
+
+      # Every init-db script, in order, twice: the second pass proves they are
+      # idempotent (as they must be when a kept volume is re-initialised).
+      - name: Apply full DB schema
         env:
           PGPASSWORD: secret
         run: |
-          psql -h localhost -U admin -d traffic_data -f ../../infra/init-db/01-init-timescaledb.sql
-          psql -h localhost -U admin -d traffic_data -f ../../infra/init-db/02-road-network-tables.sql
+          for pass in 1 2; do
+            for f in ../../infra/init-db/*.sql; do
+              echo "== pass $pass: $f"
+              psql -h localhost -U admin -d traffic_data -X -q -v ON_ERROR_STOP=1 -f "$f"
+            done
+          done
 
-      - name: Run tests
-        env:
-          DATABASE_URL: postgresql+asyncpg://admin:secret@localhost:5432/traffic_data
-          REDIS_URL: redis://localhost:6379
-        run: uv run pytest tests/ -v
+      - name: Unit tests
+        run: uv run --all-extras pytest tests/ -m "not integration" -q
+
+      # Testcontainers starts its own timescaledb-ha containers.
+      - name: Integration tests
+        run: uv run --all-extras pytest tests/ -m integration -q
+
+  docker-build:
+    # Builds from a clean checkout, without running uv first: catches a
+    # missing or ignored uv.lock (COPY pyproject.toml uv.lock fails).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build multiagent-service image
+        run: docker build -t stm/multiagent-service:ci backend/multiagent-service
+      - name: Build data-init image
+        run: docker build -f infra/data-init/Dockerfile -t stm/data-init:ci .

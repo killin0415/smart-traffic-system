@@ -10,7 +10,7 @@ ENV PYTHONUNBUFFERED=1 \
     UV_PROJECT_ENVIRONMENT=/opt/venv
 
 # uv is the canonical Python tool for this project (per CLAUDE.md).
-COPY --from=ghcr.io/astral-sh/uv:0.5.13 /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.8.11 /uv /uvx /usr/local/bin/
 
 WORKDIR /app
 
@@ -46,6 +46,8 @@ COPY --from=builder --chown=app:app /app/main.py /app/main.py
 COPY --from=builder --chown=app:app /app/src /app/src
 # scripts/ is needed by tests + data-init reuses some SQL paths; keep it.
 COPY --chown=app:app scripts /app/scripts
+# Static seed data (speed cameras); see seed/README.md.
+COPY --chown=app:app seed /app/seed
 
 USER app
 

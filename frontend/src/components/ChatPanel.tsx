@@ -38,6 +38,7 @@ export default function ChatPanel() {
       ts: Date.now(),
     })
     setThinking(true)
+    const sentRevision = useAppStore.getState().routeRevision
     try {
       const res = await postChatMessage(content, sessionId)
       appendMessage({
@@ -46,8 +47,12 @@ export default function ChatPanel() {
         content: res.reply,
         ts: Date.now(),
       })
+      // Keep the reply, but don't undo a map edit or replace a newer manual query.
+      const current = useAppStore.getState()
+      if (current.routeRevision !== sentRevision || current.loading) return
       if (res.routeResult && res.routeResult.routes.length > 0) {
-        setCurrentRoute(res.routeResult)
+        // The agent chose the endpoints, so show them as the markers.
+        setCurrentRoute(res.routeResult, { anchorMarkers: true })
       }
     } catch {
       // toast already shown by client.ts
@@ -94,6 +99,9 @@ export default function ChatPanel() {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
+              // Enter that confirms an IME candidate (Chinese/Japanese input)
+              // must not send the half-composed draft.
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
                 handleSend()

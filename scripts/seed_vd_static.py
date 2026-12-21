@@ -13,15 +13,15 @@ seed_vd_static.py — one-shot CLI to import VD static metadata into the DB.
 Source: https://tcgbusfs.blob.core.windows.net/blobtisv/VD.xml (plain XML, no auth).
 Target: vd_static table.
 
-This is part of the OFFLINE migration flow (run after the OSM graph build,
-before post_build_snap_vd.sql) — NOT inside the FastAPI lifespan, so the
-service doesn't depend on data.taipei being reachable at boot.
+data-init reuses fetch_vd_static() and publishes the stations together with
+the directed graph. This standalone upsert is for legacy databases ONLY:
+it cannot snap against a new graph or update the publication checksum.
 
-Usage:
+Legacy usage:
   uv run --script scripts/seed_vd_static.py
   uv run --script scripts/seed_vd_static.py --db-url postgresql+asyncpg://admin:secret@localhost:5432/traffic_data
 
-The script uses INSERT ... ON CONFLICT (vdid) DO UPDATE so it's safe to re-run.
+On a car-routing database use data-init instead.
 """
 
 from __future__ import annotations
@@ -171,6 +171,10 @@ async def upsert_vd_records(db_url: str, records: list[VDRecord]) -> int:
     engine = create_async_engine(db_url, echo=False)
     try:
         async with engine.begin() as conn:
+            if (await conn.execute(text(
+                "SELECT to_regclass('public.traffic_car_policy') IS NOT NULL"
+            ))).scalar_one():
+                raise RuntimeError("VD stations are part of the published car graph; run data-init")
             await conn.execute(_UPSERT_SQL, params)
         return len(records)
     finally:

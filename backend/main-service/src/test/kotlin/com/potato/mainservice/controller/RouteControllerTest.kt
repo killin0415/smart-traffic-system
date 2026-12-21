@@ -27,9 +27,23 @@ class RouteControllerTest {
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build()
     }
 
+    private fun stubReply(json: String) {
+        whenever(pendingRequestStore.request(any(), any(), any())).thenAnswer { inv ->
+            inv.getArgument<() -> Any?>(2).invoke()
+            json
+        }
+    }
+
+    private fun stubFailure(error: Throwable) {
+        whenever(pendingRequestStore.request(any(), any(), any())).thenAnswer { inv ->
+            inv.getArgument<() -> Any?>(2).invoke()
+            throw error
+        }
+    }
+
     @Test
     fun `POST route should return 200 with routes when agent responds`() {
-        whenever(pendingRequestStore.await(any(), eq(30))).thenReturn(
+        stubReply(
             """{
               "correlation_id":"c1",
               "routes":[
@@ -51,13 +65,13 @@ class RouteControllerTest {
             jsonPath("$.routes[0].roadNames[0]") { value("中山路") }
         }
 
-        verify(pendingRequestStore).register(any())
+        verify(pendingRequestStore).request(any(), any(), any())
         verify(routeRequestProducer).send(any(), eq(25.0478), eq(121.5170), eq(25.0418), eq(121.5654), eq(3))
     }
 
     @Test
     fun `POST route should return 504 when agent times out`() {
-        whenever(pendingRequestStore.await(any(), any())).thenAnswer { throw TimeoutException("timeout") }
+        stubFailure(TimeoutException("timeout"))
 
         mockMvc.post("/api/v1/route") {
             contentType = MediaType.APPLICATION_JSON
@@ -97,7 +111,7 @@ class RouteControllerTest {
 
     @Test
     fun `POST route should default topK to 3 when missing`() {
-        whenever(pendingRequestStore.await(any(), eq(30))).thenReturn(
+        stubReply(
             """{"correlation_id":"c1","routes":[]}"""
         )
 
@@ -109,5 +123,64 @@ class RouteControllerTest {
         }
 
         verify(routeRequestProducer).send(any(), any(), any(), any(), any(), eq(3))
+    }
+
+    @Test
+    fun `POST route should return 400 when topK is outside 1 to 10`() {
+        for (topK in listOf(0, 11, -3)) {
+            mockMvc.post("/api/v1/route") {
+                contentType = MediaType.APPLICATION_JSON
+                content = """{"originLat":25.0,"originLng":121.5,"destLat":25.1,"destLng":121.6,"topK":$topK}"""
+            }.andExpect {
+                status { isBadRequest() }
+                jsonPath("$.error") { value("topK must be between 1 and 10") }
+            }
+        }
+        verify(routeRequestProducer, never()).send(any(), any(), any(), any(), any(), any())
+    }
+
+    @Test
+    fun `POST route should accept topK at both bounds`() {
+        stubReply("""{"correlation_id":"c1","routes":[]}""")
+        for (topK in listOf(1, 10)) {
+            mockMvc.post("/api/v1/route") {
+                contentType = MediaType.APPLICATION_JSON
+                content = """{"originLat":25.0,"originLng":121.5,"destLat":25.1,"destLng":121.6,"topK":$topK}"""
+            }.andExpect { status { isOk() } }
+        }
+        verify(routeRequestProducer).send(any(), any(), any(), any(), any(), eq(1))
+        verify(routeRequestProducer).send(any(), any(), any(), any(), any(), eq(10))
+    }
+
+    @Test
+    fun `POST route should return 400 for coordinates outside WGS84 range`() {
+        mockMvc.post("/api/v1/route") {
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"originLat":95.0,"originLng":121.5,"destLat":25.1,"destLng":121.6}"""
+        }.andExpect {
+            status { isBadRequest() }
+            jsonPath("$.error") { value("originLat must be a finite number between -90 and 90") }
+        }
+        mockMvc.post("/api/v1/route") {
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"originLat":25.0,"originLng":121.5,"destLat":25.1,"destLng":-200.0}"""
+        }.andExpect {
+            status { isBadRequest() }
+            jsonPath("$.error") { value("destLng must be a finite number between -180 and 180") }
+        }
+        verify(routeRequestProducer, never()).send(any(), any(), any(), any(), any(), any())
+    }
+
+    @Test
+    fun `POST route should return 503 when the request cannot be published`() {
+        stubFailure(com.potato.mainservice.kafka.PublishFailedException(RuntimeException("broker down")))
+
+        mockMvc.post("/api/v1/route") {
+            contentType = MediaType.APPLICATION_JSON
+            content = """{"originLat":25.0,"originLng":121.5,"destLat":25.1,"destLng":121.6}"""
+        }.andExpect {
+            status { isServiceUnavailable() }
+            jsonPath("$.error") { exists() }
+        }
     }
 }

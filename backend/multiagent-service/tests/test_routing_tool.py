@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from src.kafka import runtime as kafka_runtime
+from tests.queue_samples import event
 from src.mcp_servers.routing_tool import (
     PlanRouteInput,
     RouteItem,
@@ -88,9 +89,12 @@ class TestRouteResponseSchema:
             speed_cameras=[{"latitude": 25.0, "longitude": 121.5, "speed_limit": 50}],
         )
         dumped = RouteResponse(routes=[item]).model_dump()
-        assert set(dumped.keys()) == {"routes", "error"}
+        assert set(dumped.keys()) == {"routes", "error", "queue_baseline"}
+        assert dumped["queue_baseline"] is None
         assert dumped["error"] is None
         route = dumped["routes"][0]
+        assert route["queue_cameras"] == [] and route["queue_delay_min"] == 0.0
+        assert route["time_breakdown"] is None
         assert set(route.keys()) >= {
             "path",
             "edges",
@@ -104,6 +108,27 @@ class TestRouteResponseSchema:
         dumped = RouteResponse(routes=[], error="no path found").model_dump()
         assert dumped["routes"] == []
         assert dumped["error"] == "no path found"
+        assert dumped["queue_baseline"] is None
+
+    def test_round_trip_full_queue_fields(self):
+        fields = event()
+        camera = {key: fields[key] for key in (
+            "camera_id", "name", "latitude", "longitude", "state", "consecutive_uncleared",
+            "cycles", "observed_at", "snapshot_url",
+        )}
+        points = [[25, 121.499], [25, 121.5]]
+        camera.update(approach_coordinates=points, approach_edge_id=10, traffic_level="heavy",
+                      penalty_min=2.0, penalty_seconds=120)
+        common = dict(edges=[10], coordinates=points, polyline=points, queue_cameras=[camera],
+                      estimated_time_min=3)
+        times = dict(driving_seconds=60, signal_count=0, signal_seconds=0, queue_seconds=120)
+        route = dict(**common, path=[1, 2], distance_km=0.1, queue_delay_min=2, time_breakdown=times)
+        comparison = dict(**common, estimated_time_min_without_queue=1.0, rerouted=False)
+        dumped = RouteResponse(routes=[route], queue_baseline=comparison).model_dump()
+        assert dumped["queue_baseline"] == comparison
+        assert dumped["routes"][0]["queue_cameras"] == [camera]
+        assert dumped["routes"][0]["queue_delay_min"] == 2.0
+        assert dumped["routes"][0]["time_breakdown"] == times
 
 
 # ---------- plan_route tool function ----------

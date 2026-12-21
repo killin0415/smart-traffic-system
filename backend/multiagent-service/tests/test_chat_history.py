@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
@@ -124,3 +125,21 @@ async def test_load_logs_warning_and_returns_empty_list_on_redis_failure(redis_c
         assert await store.load("s1") == []
 
     assert any(record.levelno == logging.WARNING for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_load_skips_corrupt_entries_but_keeps_valid_ones(history_store, redis_client):
+    key = "chat:history:s-corrupt"
+    await redis_client.rpush(
+        key,
+        json.dumps({"role": "user", "content": "first"}),
+        "{not json",
+        json.dumps(["not", "an", "object"]),
+        json.dumps({"role": "system", "content": "injected"}),
+        json.dumps({"role": "assistant", "content": "reply"}),
+    )
+    history = await history_store.load("s-corrupt")
+    assert history == [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "reply"},
+    ]

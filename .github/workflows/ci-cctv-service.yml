@@ -1,0 +1,40 @@
+name: CI - CCTV Service
+
+on:
+  push:
+    branches: [master, develop]
+    paths:
+      - 'backend/cctv-service/**'
+      - '.github/workflows/ci-cctv-service.yml'
+  pull_request:
+    branches: [master, develop]
+    paths:
+      - 'backend/cctv-service/**'
+      - '.github/workflows/ci-cctv-service.yml'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend/cctv-service
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: '0.8.11'
+
+      # --locked fails if uv.lock is missing or out of date. CPU PyTorch only.
+      - name: Install dependencies (from the lock)
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+      # Media fixtures are generated; no camera, YOLO weights or Kafka needed.
+      - name: Tests
+        run: uv run pytest -q

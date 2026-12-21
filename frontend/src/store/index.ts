@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { RouteResponse } from '../types/api'
+import { routeShape } from '../lib/routeShape'
 
 export interface ChatMessage {
   id: string
@@ -11,15 +12,47 @@ export interface ChatMessage {
 export type FocusedInput = 'origin' | 'dest' | null
 export type Theme = 'light' | 'dark'
 
+export interface SetRouteOptions {
+  /**
+   * Move the origin/dest markers to the route's first/last point. Only for
+   * routes the user did not pin themselves (chat-driven); a form-driven route
+   * keeps the user's own points so a snapped node never replaces them.
+   */
+  anchorMarkers?: boolean
+}
+
+/**
+ * Each endpoint is a (text, marker) pair that always changes together:
+ * picking on the map or choosing a search result sets both; typing replaces
+ * the text and drops the marker until a new point is chosen, so the form can
+ * never submit coordinates that no longer match what the field shows.
+ */
 interface RouteSlice {
+  /** A newer route choice or edit invalidates in-flight responses, even after undo. */
+  routeRevision: number
+  loading: boolean
+  beginRouteRequest(): number
+  finishRouteRequest(): void
   currentRoute: RouteResponse | null
   selectedRouteIndex: number
+  selectedQueueCameraId: string | null
   originMarker: [number, number] | null
   destMarker: [number, number] | null
-  setCurrentRoute(route: RouteResponse | null): void
+  originText: string
+  destText: string
+  setCurrentRoute(route: RouteResponse | null, options?: SetRouteOptions): void
   setSelectedRouteIndex(index: number): void
-  setOriginMarker(marker: [number, number] | null): void
-  setDestMarker(marker: [number, number] | null): void
+  setSelectedQueueCameraId(id: string | null): void
+  setOriginMarker(marker: [number, number] | null, label?: string): void
+  setDestMarker(marker: [number, number] | null, label?: string): void
+  setOriginText(text: string): void
+  setDestText(text: string): void
+}
+
+interface StatusSlice {
+  /** null = not checked yet; false = backend still starting / unreachable. */
+  serviceReady: boolean | null
+  setServiceReady(ready: boolean): void
 }
 
 interface ChatSlice {
@@ -30,11 +63,9 @@ interface ChatSlice {
 }
 
 interface UiSlice {
-  loading: boolean
   errorToast: string | null
   theme: Theme
   focusedInput: FocusedInput
-  setLoading(loading: boolean): void
   showError(message: string): void
   clearError(): void
   setTheme(theme: Theme): void
@@ -42,7 +73,11 @@ interface UiSlice {
   setFocusedInput(focused: FocusedInput): void
 }
 
-export type AppState = RouteSlice & ChatSlice & UiSlice
+export type AppState = RouteSlice & ChatSlice & UiSlice & StatusSlice
+
+export function formatPoint(point: [number, number]): string {
+  return `${point[0].toFixed(5)}, ${point[1].toFixed(5)}`
+}
 
 const STORAGE_KEY_SESSION = 'sid'
 const STORAGE_KEY_THEME = 'theme'
@@ -80,55 +115,103 @@ function applyThemeToDocument(theme: Theme) {
   }
 }
 
+function clearedRoute(previous?: RouteSlice) {
+  return {
+    routeRevision: previous ? previous.routeRevision + 1 : 0,
+    currentRoute: null,
+    selectedRouteIndex: 0,
+    selectedQueueCameraId: null,
+  }
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
-  currentRoute: null,
-  selectedRouteIndex: 0,
+  ...clearedRoute(),
   originMarker: null,
   destMarker: null,
-  setCurrentRoute(route) {
+  originText: '',
+  destText: '',
+  loading: false,
+  beginRouteRequest() {
+    // Supersede older chat results even if this request fails or finds no route.
+    const routeRevision = get().routeRevision + 1
+    set({ routeRevision, loading: true, selectedQueueCameraId: null })
+    return routeRevision
+  },
+  finishRouteRequest() {
+    set({ loading: false })
+  },
+  setCurrentRoute(route, options = {}) {
+    const reset = clearedRoute(get())
     if (route === null) {
       set({
-        currentRoute: null,
-        selectedRouteIndex: 0,
+        ...reset,
         originMarker: null,
         destMarker: null,
+        originText: '',
+        destText: '',
       })
       return
     }
-    // Anchor origin/dest markers to the actual route endpoints (the snapped
-    // start/end nodes), so chat-driven routes show markers and form-driven
-    // routes reflect snap-to-graph adjustments.
     const firstRoute = route.routes[0]
-    const coords = firstRoute?.coordinates ?? []
-    if (coords.length >= 2) {
-      const first = coords[0]
-      const last = coords[coords.length - 1]
+    const coords = routeShape(firstRoute ?? null)
+    if (options.anchorMarkers && coords.length > 0) {
+      const first: [number, number] = [coords[0][0], coords[0][1]]
+      const lastPoint = coords[coords.length - 1]
+      const last: [number, number] = [lastPoint[0], lastPoint[1]]
       set({
+        ...reset,
         currentRoute: route,
-        selectedRouteIndex: 0,
-        originMarker: [first[0], first[1]],
-        destMarker: [last[0], last[1]],
+        originMarker: first,
+        destMarker: last,
+        originText: formatPoint(first),
+        destText: formatPoint(last),
       })
       return
     }
-    set({ currentRoute: route, selectedRouteIndex: 0 })
+    set({ ...reset, currentRoute: route })
   },
   setSelectedRouteIndex(index) {
-    set({ selectedRouteIndex: index })
+    set({
+      routeRevision: get().routeRevision + 1,
+      selectedRouteIndex: index,
+      selectedQueueCameraId: null,
+    })
   },
-  setOriginMarker(marker) {
+  setSelectedQueueCameraId(id) {
+    set({ selectedQueueCameraId: id })
+  },
+  setOriginMarker(marker, label) {
+    set({
+      originMarker: marker,
+      originText: marker ? (label ?? formatPoint(marker)) : '',
+      ...clearedRoute(get()),
+    })
+  },
+  setDestMarker(marker, label) {
+    set({
+      destMarker: marker,
+      destText: marker ? (label ?? formatPoint(marker)) : '',
+      ...clearedRoute(get()),
+    })
+  },
+  setOriginText(text) {
     set((state) =>
-      state.currentRoute
-        ? { originMarker: marker, currentRoute: null, selectedRouteIndex: 0 }
-        : { originMarker: marker },
+      text === state.originText
+        ? state
+        : { originText: text, originMarker: null, ...clearedRoute(state) },
     )
   },
-  setDestMarker(marker) {
+  setDestText(text) {
     set((state) =>
-      state.currentRoute
-        ? { destMarker: marker, currentRoute: null, selectedRouteIndex: 0 }
-        : { destMarker: marker },
+      text === state.destText
+        ? state
+        : { destText: text, destMarker: null, ...clearedRoute(state) },
     )
+  },
+
+  serviceReady: null,
+  setServiceReady(ready) {
+    set({ serviceReady: ready })
   },
 
   messages: [],
@@ -144,13 +227,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ messages: [], sessionId: nextSessionId })
   },
 
-  loading: false,
   errorToast: null,
   theme: initialTheme(),
   focusedInput: 'origin',
-  setLoading(loading) {
-    set({ loading })
-  },
   showError(message) {
     set({ errorToast: message })
   },

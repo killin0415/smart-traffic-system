@@ -34,6 +34,10 @@ venv/
 .pytest_cache/
 .ruff_cache/
 uv.lock
+# ...except the service lock: the Docker build installs from it (--frozen).
+!backend/multiagent-service/uv.lock
+!backend/cctv-service/uv.lock
+*.pt
 
 # === Environment & Secrets ===
 .env

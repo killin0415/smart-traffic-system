@@ -106,7 +106,8 @@ def _run_loop_for_messages(messages: list, *, timeout: float = 1.0):
 def test_consumer_subscribes_to_env_var_list(monkeypatch):
     monkeypatch.setenv("KAFKA_SUBSCRIBE_TOPICS", "foo.bar,baz.qux")
     fake_consumer = _run_loop_for_messages([])
-    fake_consumer.subscribe.assert_called_once_with(["foo.bar", "baz.qux"])
+    fake_consumer.subscribe.assert_called_once()
+    assert fake_consumer.subscribe.call_args.args[0] == ["foo.bar", "baz.qux"]
 
 
 def test_unknown_topic_logs_warn_does_not_crash(monkeypatch, caplog):

@@ -129,8 +129,17 @@ async def test_route_intent_invokes_tool_and_captures_payload(_wired_runtime):
                 "estimated_time_min": 12.5,
                 "distance_km": 4.2,
                 "speed_cameras": [],
+                "coordinates": [[25.0, 121.5]],
+                "queue_delay_min": 1.75,
+                "time_breakdown": {
+                    "driving_seconds": 625, "signal_count": 1, "signal_seconds": 20, "queue_seconds": 105,
+                },
+                "queue_cameras": [{
+                    "camera_id": "T000262", "traffic_level": "heavy", "cycles": [{"uncleared": True}],
+                }],
             }
         ],
+        "queue_baseline": {"rerouted": True, "queue_cameras": [{"camera_id": "T000262"}]},
         "error": None,
     }
 
@@ -159,6 +168,11 @@ async def test_route_intent_invokes_tool_and_captures_payload(_wired_runtime):
                 ],
             )
         # Second turn: model responds with final summary.
+        tool = next(m for m in kwargs["messages"] if m["role"] == "tool")
+        assert json.loads(tool["content"]) == {"error": None, "routes": [{
+            "road_names": ["市民大道", "忠孝東路"], "estimated_time_min": 12.5,
+            "distance_km": 4.2, "speed_camera_count": 0, "parking_suggestion_count": 0,
+        }]}
         return _make_response(content="已為您規劃 1 條路線，預估 12.5 分鐘。")
 
     with patch(
@@ -415,3 +429,15 @@ async def test_history_trims_oldest_turn_after_max_turns_plus_one(_wired_runtime
         {"role": "user", "content": "user-2"},
         {"role": "assistant", "content": "reply to user-2"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_tool_failure_does_not_send_details_to_the_model(caplog):
+    agent = ChatAgent(api_key="test-key")
+    with patch(
+        "src.agents.chat_agent.plan_route",
+        AsyncMock(side_effect=RuntimeError("SELECT secret FROM speed_camera")),
+    ):
+        out = await agent._execute_tool("plan_route", "{}", {"payload": None})
+    assert json.loads(out) == {"routes": [], "error": "internal error"}
+    assert "SELECT secret FROM speed_camera" in caplog.text

@@ -3,11 +3,13 @@ Multiagent Service - Main Entry Point
 Runs FastAPI (HTTP) + Kafka consumer concurrently.
 """
 import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 import uvicorn
 
 _parents = Path(__file__).resolve().parents
@@ -19,18 +21,22 @@ if _env_path is not None and _env_path.exists():
             key, _, value = line.partition("=")
             os.environ.setdefault(key.strip(), value.strip())
 
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+
 from src.agents.chat_agent import build_chat_agent_from_env
-from src.agents.parking import run_periodic_parking_refresh
+from src.agents.parking import parking_source_status, run_periodic_parking_refresh
+from src.agents.queue_overlay import QueueAwareWeightProvider, run_periodic_queue_expiry
 from src.agents.routing import RoadGraph
 from src.agents.vd_traffic import run_periodic_vd_refresh
 from src.agents.weight_provider import TaipeiWeightProvider
 from src.db import async_session, get_session
-from src.db.models import VDStatic
 from src.db.seed_taipei import seed_parking_lots
-from src.db.speed_camera import seed_speed_cameras
+from src.db.speed_camera import seed_speed_cameras, speed_camera_status
 from src.kafka import runtime as kafka_runtime
-from src.kafka.consumer import start_kafka_consumer
-from sqlalchemy import func, select
+from src.kafka.consumer import consumer_status, start_kafka_consumer
 
 
 @asynccontextmanager
@@ -44,27 +50,17 @@ async def lifespan(app: FastAPI):
     print("[Multiagent Service] Starting up...")
     print("=" * 50)
 
-    # Seed static data (road network is built offline via scripts/import_taipei_osm.sh
-    # + scripts/build_graph_from_osm.sql; lifespan only checks + warns if missing).
-    async for session in get_session():
-        await seed_speed_cameras(session)
-        vd_count = (
-            await session.execute(select(func.count()).select_from(VDStatic))
-        ).scalar_one()
-        if vd_count == 0:
-            print(
-                "[Multiagent Service] WARNING: vd_static is empty. "
-                "Run `uv run --script scripts/seed_vd_static.py` before "
-                "expecting live VD weights to work."
-            )
-        await seed_parking_lots(session)
-
-    # Load in-memory RoadGraph for A* routing
+    # Fail before seeding against stale edge IDs. data-init publishes the
+    # graph, VD snaps and turn policy together; never repair one in isolation.
     async with async_session() as session:
         graph = await RoadGraph.from_db(session)
 
+    async for session in get_session():
+        await seed_speed_cameras(session)
+        await seed_parking_lots(session)
+
     # Build initial dynamic weights from latest VD readings.
-    weight_provider = TaipeiWeightProvider()
+    weight_provider = QueueAwareWeightProvider(TaipeiWeightProvider(), graph)
     await weight_provider.rebuild(async_session)
     weight_provider.apply_to_graph(graph)
 
@@ -80,28 +76,25 @@ async def lifespan(app: FastAPI):
     )
     kafka_runtime.set_weight_provider(weight_provider)
 
-    # Start Kafka consumer as a background task
-    kafka_task = asyncio.create_task(start_kafka_consumer())
-
-    # Periodic refreshers
-    vd_task = asyncio.create_task(
-        run_periodic_vd_refresh(graph, weight_provider, async_session)
+    tasks = (
+        asyncio.create_task(start_kafka_consumer(), name="kafka"),
+        asyncio.create_task(
+            run_periodic_vd_refresh(graph, weight_provider, async_session), name="vd-refresh"
+        ),
+        asyncio.create_task(run_periodic_parking_refresh(async_session), name="parking-refresh"),
+        asyncio.create_task(run_periodic_queue_expiry(weight_provider), name="queue-expiry"),
     )
-    parking_task = asyncio.create_task(run_periodic_parking_refresh(async_session))
-
     print("[Multiagent Service] All components started successfully!")
-
-    yield  # App is running
-
-    # --- Shutdown ---
-    print("[Multiagent Service] Shutting down...")
-    for task in (kafka_task, vd_task, parking_task):
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-    print("[Multiagent Service] Shutdown complete.")
+    try:
+        yield
+    finally:
+        print("[Multiagent Service] Shutting down...")
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        kafka_runtime.set_weight_provider(None)
+        kafka_runtime.set_runtime(graph=None, loop=None, session_factory=None)
+        print("[Multiagent Service] Shutdown complete.")
 
 
 app = FastAPI(
@@ -112,10 +105,40 @@ app = FastAPI(
 )
 
 
+@app.get("/health/live")
+async def liveness_check():
+    """Liveness: the process is up and serving HTTP."""
+    return {"status": "alive", "service": "multiagent-service"}
+
+
 @app.get("/health")
 async def health_check():
-    """HTTP health check endpoint."""
-    return {"status": "healthy", "service": "multiagent-service"}
+    """Readiness: 200 only when requests can actually be answered — the road
+    graph is loaded and the Kafka consumer is running with partitions of
+    every subscribed topic assigned. 503 otherwise (still starting, or the
+    consumer died and is being restarted)."""
+    graph = kafka_runtime.get_graph()
+    consumer = consumer_status()
+    checks = {
+        "road_graph": graph is not None and bool(graph.nodes),
+        "kafka_consumer": consumer["ready"],
+    }
+    ready = all(checks.values())
+    body = {
+        "status": "healthy" if ready else "starting",
+        "service": "multiagent-service",
+        "checks": checks,
+        "kafka": {
+            "assigned_partitions": consumer["assigned_partitions"],
+            "restarts": consumer["restarts"],
+        },
+        # Informational: degraded data sources don't block readiness.
+        "data": {
+            "parking": parking_source_status(),
+            "speed_cameras": speed_camera_status(),
+        },
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=body)
 
 
 if __name__ == "__main__":

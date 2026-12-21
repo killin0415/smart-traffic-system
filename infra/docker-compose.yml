@@ -9,9 +9,13 @@ services:
       - POSTGRES_PASSWORD=secret
       - POSTGRES_DB=traffic_data
     ports:
-      - "5432:5432"
+      # Loopback only: dev tooling on this machine. Other services use the network.
+      - "127.0.0.1:5432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # The HA image keeps its cluster in PGDATA=/home/postgres/pgdata/data, not
+      # /var/lib/postgresql/data — mount the real directory or every container
+      # re-create silently starts from an empty database.
+      - timescale_pgdata:/home/postgres/pgdata/data
       - ./init-db:/docker-entrypoint-initdb.d
       - ./../scripts:/scripts:ro
     healthcheck:
@@ -27,7 +31,7 @@ services:
     image: redis:alpine
     container_name: traffic_cache
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -54,7 +58,7 @@ services:
     depends_on:
       - zookeeper
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
@@ -67,7 +71,7 @@ services:
 
   # --- 4. Kafka topic bootstrapper ---
   # One-shot container that waits for Kafka to be ready and creates the
-  # 6 application topics used by main-service ↔ multiagent-service so that
+  # application request/reply and event topics so that
   # consumers don't spam UNKNOWN_TOPIC_OR_PART on first boot.
   kafka-init:
     image: confluentinc/cp-kafka:7.4.0
@@ -86,7 +90,7 @@ services:
         sleep 2;
       done;
       echo 'kafka-init: creating topics...';
-      for t in chat.request chat.response route.request route.response traffic.metrics traffic.alerts geocode.request geocode.response; do
+      for t in chat.request chat.response route.request route.response traffic.metrics traffic.alerts geocode.request geocode.response queue.event; do
         kafka-topics --bootstrap-server kafka:29092 --create --if-not-exists --topic $$t --partitions 1 --replication-factor 1;
       done;
       echo 'kafka-init: topic list:';
@@ -97,10 +101,12 @@ services:
   kafka-ui:
     # Exposed on host 8090 — 8080 is commonly taken on Windows hosts by EDB's
     # PEMHTTPD-x64 Apache service, and main-service itself runs on 8081.
+    # Admin tool, off by default: `docker compose --profile tools up -d kafka-ui`.
     image: provectuslabs/kafka-ui:latest
     container_name: kafka-ui
+    profiles: ["tools"]
     ports:
-      - "8090:8080"
+      - "127.0.0.1:8090:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
@@ -120,15 +126,17 @@ services:
       - xpack.security.enabled=false
       - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     volumes:
       - es_data:/usr/share/elasticsearch/data
     networks:
       - traffic-net
 
   # --- 7. One-shot data initialiser ---
-  # Idempotent: downloads taiwan-latest.osm.pbf, runs osm2pgsql + graph build +
-  # VD static seeding. Skips itself when traffic_node already has >=1000 rows.
+  # Restores the shipped car graph (roads, turn policy, VD stations), or
+  # rebuilds it from the Taiwan OSM extract when the recipe or source changed.
+  # Published in one transaction; a re-run exits early once the stored graph
+  # is verified for the current recipe (see scripts/load_car_graph.sh).
   data-init:
     build:
       context: ..
@@ -145,6 +153,10 @@ services:
       POSTGRES_DB: traffic_data
       POSTGRES_USER: admin
       POSTGRES_PASSWORD: secret
+      # 1 = ignore the shipped snapshot and run the full OSM pipeline.
+      FORCE_REBUILD: ${FORCE_REBUILD:-0}
+      BBOX: ${BBOX:-121.45,24.96,121.67,25.21}
+      PBF_URL: ${PBF_URL:-}
     volumes:
       - osm_data:/data
     networks:
@@ -166,7 +178,7 @@ services:
       redis:
         condition: service_healthy
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://timescaledb:5432/traffic_data
       SPRING_DATASOURCE_USERNAME: admin
@@ -174,6 +186,16 @@ services:
       SPRING_REDIS_HOST: redis
       SPRING_REDIS_PORT: "6379"
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      # /health (readiness) also requires multiagent-service to be ready.
+      MULTIAGENT_HEALTH_URL: http://multiagent-service:8000/health
+    # Readiness: reply listeners assigned + multiagent ready. The frontend
+    # polls the same endpoint (/api/v1/health) to show "initialising".
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8081/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
     networks:
       - traffic-net
 
@@ -201,9 +223,39 @@ services:
       - ../.env
     environment:
       DATABASE_URL: postgresql+asyncpg://admin:secret@timescaledb:5432/traffic_data
+      BBOX: ${BBOX:-121.45,24.96,121.67,25.21}
+      PBF_URL: ${PBF_URL:-}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      KAFKA_SUBSCRIBE_TOPICS: chat.request,route.request,geocode.request
+      KAFKA_SUBSCRIBE_TOPICS: chat.request,route.request,geocode.request,queue.event
       REDIS_URL: redis://redis:6379
+    # Readiness: road graph loaded + Kafka partitions assigned (503 before).
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=4).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks:
+      - traffic-net
+
+  # Independent event source. Only the host can issue camera controls.
+  cctv-service:
+    build:
+      context: ../backend/cctv-service
+    image: stm/cctv-service:dev
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8010:8010"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      CCTV_CLIPS_DIR: /clips
+      CCTV_MODE: ${CCTV_MODE:-replay}
+      CCTV_PROCESS_FPS: ${CCTV_PROCESS_FPS:-5}
+      CCTV_FRAME_TIMEOUT_S: ${CCTV_FRAME_TIMEOUT_S:-10}
+    volumes:
+      - ../data/cctv/clips:/clips:ro
     networks:
       - traffic-net
 
@@ -219,12 +271,13 @@ services:
       - main-service
     ports:
       # Open the app at http://localhost:5173 (matches the dev-server URL).
-      - "5173:80"
+      # Loopback by default; FRONTEND_BIND=0.0.0.0 to demo from another device.
+      - "${FRONTEND_BIND:-127.0.0.1}:5173:80"
     networks:
       - traffic-net
 
 volumes:
-  postgres_data:
+  timescale_pgdata:
   redis_data:
   es_data:
   osm_data:

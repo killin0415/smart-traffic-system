@@ -49,11 +49,17 @@ MESSAGE = (
 async def _setup_runtime():
     from src.agents.chat_agent import build_chat_agent_from_env
     from src.agents.routing import RoadGraph
+    from src.agents.weight_provider import TaipeiWeightProvider
     from src.db import async_session
     from src.kafka import runtime as kafka_runtime
 
     async with async_session() as s:
         graph = await RoadGraph.from_db(s)
+    # Same weight initialisation as main.py's lifespan: without it every edge
+    # costs 0 and the ETAs say nothing about the real service.
+    weight_provider = TaipeiWeightProvider()
+    await weight_provider.rebuild(async_session)
+    weight_provider.apply_to_graph(graph)
     agent = build_chat_agent_from_env()
     kafka_runtime.set_runtime(
         graph=graph,
@@ -61,6 +67,7 @@ async def _setup_runtime():
         session_factory=async_session,
         chat_agent=agent,
     )
+    kafka_runtime.set_weight_provider(weight_provider)
     print(
         f"[INFO] runtime wired: graph={len(graph.nodes)}/{len(graph.edges)}, "
         f"chat_agent.is_available={agent.is_available}"
