@@ -1,5 +1,10 @@
-## ADDED Requirements
+# cctv-dataset-evaluation Specification
 
+## Purpose
+
+定義回堵判讀所需的人工標註格式、開發集與測試集切分、決策樹訓練，以及剩餘車數 MAE 與回堵 F1 的評估報告。這裡規定流程與門檻，不代表已有實拍資料或已達標。
+
+## Requirements
 ### Requirement: 週期標註格式
 每個可用號誌週期的人工標註 SHALL 存放在 `backend/cctv-service/dataset/labels.csv`，欄位為：`camera_id`、`session_id`、`cycle_idx`、`green_start_s`、`green_end_s`（相對於片段開頭的秒數）、`queued_at_green_start`、`remaining_at_green_end`、`uncleared`（0 或 1，人工判斷該週期原車列是否未消散）、`scenario`（`smooth`、`normal_wait`、`congested` 之一）。原始影片 SHALL 放在 `data/cctv/clips/`（不納入版控）；標註、切分檔、模型與評估報告 SHALL 放在 `backend/cctv-service/` 下並納入版控。
 
@@ -77,3 +82,14 @@
 #### Scenario: 模型檔不存在
 - **WHEN** 找不到 `models/queue_tree.joblib`
 - **THEN** 腳本 SHALL 以非零 exit code 結束，並提示先執行訓練腳本
+
+### Requirement: 準確度宣稱限用實拍資料
+文件、報告與 Demo 中的 MAE、F1 或其他辨識準確度實測值 SHALL 只取自通過資料集驗證的實拍測試集。模擬素材（重複影格、假設的號誌或時間、測試用分類樹）SHALL NOT 寫入納入版控的 `labels.csv`、`splits.json`、模型或評估報告；隔離環境可自備標註供重播，展示時 SHALL 標明為模擬資料。資料集驗證無法分辨素材是否為模擬，加入標註前 SHALL 由人工確認影片來源。
+
+#### Scenario: 尚無實拍資料
+- **WHEN** 沒有通過資料集驗證的實拍測試集
+- **THEN** 文件 SHALL 說明辨識準確度尚未驗收，SHALL NOT 列出 MAE 或 F1 的實測值；目標門檻不在此限
+
+#### Scenario: 展示模擬 Demo
+- **WHEN** 以重複影格或假設的號誌時間展示改道流程
+- **THEN** 畫面或說明 SHALL 標明模擬資料，並說明它不代表路口實況或辨識準確度

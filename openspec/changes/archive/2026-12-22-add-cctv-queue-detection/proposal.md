@@ -2,6 +2,8 @@
 
 路徑規劃目前只靠 TDX 車輛偵測器（VD）車速估算車程，再對號誌路口加固定停等時間。VD 量的是車輛通過偵測器當下的速度，路口排隊時停著的車量不到；只看排隊車數，又分不出是一般等紅燈（一個綠燈就能消化），還是綠燈結束後仍消化不完的持續回堵。這個 change 是「智慧加工系統」期末專題（計畫書：`outputs/cctv-final-proposal/CCTV路口回堵_期末專題計畫書.html`）的實作範圍：以 TDX 提供的臺北市路口 CCTV 影像辨識回堵，依轉綠原車列與連續未消散次數給予三級通行時間加成（採用後續確認的新版規則），並讓調度人員看得到改道依據。
 
+**範圍調整（2026-12-22）**：本 change 完成程式與整合流程，並以標明的模擬素材展示。實拍選點、資料集、MAE／F1 評估與實拍 Demo 移至 `validate-cctv-field-footage`；在那之前**沒有辨識準確度數據**，正式攝影機清單維持空白。
+
 ## What Changes
 
 - **新增 `backend/cctv-service/`**（Python、FastAPI、`uv` 管理）：讀取路口影像、以 YOLO 辨識車輛、Deep SORT 追蹤綠燈開始時的原車列、決策樹判讀該週期是否消散，並維護「連續未消散週期數」狀態。
@@ -37,7 +39,7 @@
 - `cctv-video-source`：TDX CCTV 清單查詢、攝影機設定檔（車道多邊形、停止線、號誌燈 ROI、路口座標、進入方向、號誌週期）、播放頁取流 client、150 秒上限的片段錄製、播放清單重播與單段即時擷取、來源結束原因。
 - `cctv-queue-analysis`：YOLO 車輛辨識與車道過濾、Deep SORT 追蹤原車列、號誌相位來源（重播用標註檔、即時擷取用號誌燈 ROI）、每週期特徵計算、決策樹判讀、以影片時間判斷連續的狀態機、`queue.event` 發布、去識別化辨識畫面端點、啟動行為與 Demo 控制端點。
 - `queue-aware-routing`：multiagent-service 消費 `queue.event`、攝影機到 approach edge 的對應、通行時間加成與移除、加成快照與改道前後比較、路線結果中的回堵欄位。
-- `cctv-dataset-evaluation`：週期標註格式、開發／測試集切分規則、決策樹訓練、MAE 與 F1 評估與報告。
+- `cctv-dataset-evaluation`：週期標註格式、開發／測試集切分規則、決策樹訓練、MAE 與 F1 評估與報告，以及準確度只能引用實拍資料的規則。
 
 ### Modified Capabilities
 
@@ -48,7 +50,7 @@
 
 ## Impact
 
-- **新程式碼**：`backend/cctv-service/`（服務、腳本、攝影機設定、標註檔、決策樹模型、評估報告）。
+- **新程式碼**：`backend/cctv-service/`（服務、腳本、攝影機設定、標註檔）。決策樹模型與評估報告的產生工具已完成，檔案尚未產生，見上方範圍調整。
 - **multiagent-service**：
   - 新增 `src/agents/queue_overlay.py`（進入路段對應及 `QueueAwareWeightProvider`，包住現有 `TaipeiWeightProvider`）與第一週核對用的 `scripts/check_cctv_approach.py`。
   - 修改 `main.py`：改用包裝後的 provider，並啟動逾時檢查背景工作。

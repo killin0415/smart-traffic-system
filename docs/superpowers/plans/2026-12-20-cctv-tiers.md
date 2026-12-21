@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python（uv）、Kotlin、TypeScript、React、OpenSpec。
 
-**Spec:** [add-cctv-queue-detection D5、D7、D11](../../../openspec/changes/add-cctv-queue-detection/design.md)
+**Spec:** [add-cctv-queue-detection D5、D7、D11](../../../openspec/changes/archive/2026-12-22-add-cctv-queue-detection/design.md)
 
 ## Global Constraints
 

@@ -1,5 +1,10 @@
-## ADDED Requirements
+# queue-aware-routing Specification
 
+## Purpose
+
+定義 multiagent-service 如何把 `queue.event` 對應到進入路口的路段，依三級車流加上通行時間、在離線或過期時撤銷，並在路線結果提供回堵依據與改道前後比較。
+
+## Requirements
 ### Requirement: 消費 queue.event
 multiagent-service SHALL 在 `TOPIC_HANDLERS` 註冊 `queue.event`、在 `_POOL_SIZES` 設為 1 條執行緒。`_record_deadline(msg)` SHALL 只對 `*.request` 計算請求期限；`queue.event` 在分派與 `_invoke()` 執行時的 `deadline` 均為 `None`，SHALL NOT 因 Kafka record timestamp 超過 `REQUEST_TTL_SECONDS − REPLY_MARGIN_SECONDS` 被丟棄。既有請求 TTL 與執行步驟逾時維持不變。
 
@@ -32,7 +37,7 @@ handler SHALL 依 `kafka-messaging` 的 `queue.event` 契約驗證 message key �
 
 #### Scenario: 未訂閱時行為不變
 - **WHEN** `KAFKA_SUBSCRIBE_TOPICS` 不含 `queue.event`
-- **THEN** 路線規劃結果 SHALL 與本 change 之前相同，回堵欄位 SHALL 為預設值（`queue_delay_min = 0`、`queue_cameras = []`、`queue_baseline = null`）
+- **THEN** 路線規劃結果 SHALL 只依 VD 基礎權重與號誌停等計算，回堵欄位 SHALL 為預設值（`queue_delay_min = 0`、`queue_cameras = []`、`queue_baseline = null`）
 
 ### Requirement: 攝影機對應 approach edge
 第一次收到某 `camera_id` 的有效事件時，系統 SHALL 以事件的路口座標，在 60 m 內找最近且 `has_signal = True` 的 node；找不到時改取 60 m 內最近的 node。接著選出所有 `target_node_id` 為該 node、且進入路口前最後一段道路幾何（沒有幾何時用 `source → target` 兩端點）的方位角與 `approach_bearing_deg` 相差 ≤ 35° 的 edge，作為該攝影機的 approach edge，並快取結果。之後的有效事件若帶不同的路口座標或 `approach_bearing_deg`，SHALL 移除該攝影機在舊 edge 的加成並重新對應，不需重啟服務；同一 edge 上其他攝影機的加成不受影響。
@@ -61,7 +66,7 @@ handler SHALL 依 `kafka-messaging` 的 `queue.event` 契約驗證 message key �
 - **WHEN** 60 m 內沒有 node，或沒有方位角相符的進入 edge
 - **THEN** SHALL 記 WARNING，該攝影機 SHALL NOT 產生加成，也 SHALL NOT 出現在任何路線的 `queue_cameras`
 
-#### Scenario: 第一週核對進入方向
+#### Scenario: 啟用前核對進入方向
 - **WHEN** 為候選路口執行對應檢查
 - **THEN** SHALL 列出路口 node、候選 edge ID、道路名、方位角及端點座標供目視核對；若對應至路口內部短連接線而非目標進入路段，SHALL 修正座標／方向並重查，或另選路口
 
@@ -184,3 +189,4 @@ VD 重算呼叫 `QueueAwareWeightProvider.apply_to_graph()` 時，系統 SHALL �
 #### Scenario: 不修改 graph
 - **WHEN** 有加成時呼叫 `plan_optimal_route()`，期間沒有其他事件、VD 重算或過期工作改寫 graph
 - **THEN** 呼叫前後所有 edge 的權重 SHALL 相同
+

@@ -24,12 +24,7 @@
 
 ## 3. 選點、資料蒐集與標註（第 1 週）
 
-- [ ] 3.1 執行 `uv run python scripts/list_tdx_cctv.py --out <path>`，對照 VD 車速挑選候選路口；檢查停止線、停等區、號誌能見度。分別量測尖峰與離峰的相鄰綠燈起點間隔 `P`，優先挑約 ≤ 90 秒的路口
-- [ ] 3.2 為選定鏡頭填寫 `config/cameras.json`（車道、停止線、上游點、號誌 ROI、路口座標、行進方位角、`cycle_length_s`）。確認各時段 `0.75C < P ≤ 1.5C`；不符時改用校準後的 `C`、在片段 sidecar 覆寫或換路口。記錄實測值與適用時段，即時擷取限符合攝影機設定的時段
 - [x] 3.3 在 `backend/multiagent-service/` 先建立 `src/agents/queue_overlay.py` 的進入路段對應函式（D6），以 `scripts/check_cctv_approach.py` 讀取攝影機設定及 `RoadGraph.from_db()`；用 `uv run python scripts/check_cctv_approach.py` 印出 node、edge ID、路名、方位角、端點座標。對照地圖，若為路口內短連接線則調整座標／方向或換點，再核對一次
-- [ ] 3.4 回到 `backend/cctv-service/`，尖峰與離峰分日以 `uv run python scripts/record_cctv_clip.py` 帶參數分段錄製，取得至少 60 個可用週期，涵蓋 `smooth`、`normal_wait`、`congested`。估量見 design 風險段落；Demo 準備至少 3 個連續未消散週期，不足時選取相接片段，確認未跨時制、無重疊且未漏輪
-- [ ] 3.5 逐週期填寫 `dataset/labels.csv`；略過首幀後未滿 1 秒開始或跨段的綠燈。整段沒有可用週期時只在 sidecar 標記 `no_valid_cycle: true`，不建立假樣本、不進切分
-- [ ] 3.6 依 `session_id` 建立 `dataset/splits.json`：兩組非空且不重複，相接的 Demo 有效片段同組；測試集至少 20 個週期、其中至少 5 個 `uncleared = 1`（盡量 8 個以上），開發集保留兩類
 - [x] 3.7 `src/dataset.py` 與 `tests/test_dataset.py`：驗證標註時間與暖機邊界、數值、重複鍵、相位重疊、無樣本標記衝突、總數 ≥ 60、三種情境、分組與標註集合一致、跨組與測試集規模；失敗指出列號或 `session_id`。重播預檢只檢查清單相關片段，不要求完整訓練集掛載
 
 ## 4. 辨識、追蹤與週期指標（第 2 週）
@@ -59,7 +54,6 @@
 - [x] 6.1 `scripts/train_queue_classifier.py`：驗證資料集 → 只對 `dev` 片段以標註相位跑流程取得特徵 → 排除偵測為 `queued = 0` 的週期並確認兩類樣本皆有 → 訓練 `DecisionTreeClassifier(max_depth=3, class_weight="balanced", random_state=0)` → 寫出 `models/queue_tree.joblib` 與 `reports/queue_tree.txt`
 - [x] 6.2 `scripts/evaluate_queue.py`：只對 `test` 片段跑流程，計算剩餘車數 MAE 與 `uncleared` 正類的 precision / recall / F1、混淆矩陣（TP／FP／FN／TN）、依 `scenario` 分組 MAE、各車種已確認追蹤數量、誤判週期清單，寫出 `reports/evaluation.md` 與 `evaluation.json`，MAE > 2 或 F1 < 0.80 時 exit 1；模型不存在時提示先訓練
 - [x] 6.3 `tests/test_train_eval.py`：全量標註只用於完整性與分組檢查，訓練不讀測試影像、不用測試特徵或標籤擬合；測兩類不足、有效片段無法完整讀取、無樣本片段不計分、報告欄位、模型缺失及 PASS／FAIL 的 exit code。新增測試後再執行 `uv run pytest`
-- [ ] 6.4 以實際資料執行訓練與評估，把模型、規則文字與評估報告納入版控
 
 ## 7. multiagent-service 回堵感知路徑規劃（第 3 週）
 
@@ -107,9 +101,7 @@
 ## 10. 整合驗收與 Demo（第 4 週）
 
 - [x] 10.1 啟動 Compose，確認 `queue.event` 已建立並訂閱、控制 API 僅綁 `127.0.0.1:8010`。Vite 與 nginx 都要驗證快照 GET 保留 `observedAt`、其他 `/cctv/` 路徑及方法（含三個控制 POST）回 404 且未送上游。另不啟動 cctv-service，確認 nginx 照常啟動、合法快照回 502，首頁與 `/api/` 正常
-- [ ] 10.2 固定可改道的配送起訖點，分別在各次判讀後重新查詢。先重播正常片段，再切換至至少 3 個連續未消散週期的素材：首輪 1–7 輛未消散加 ¼ 週期（≥ 8 輛加 1 週期）、第二輪與第三輪均加 1 週期；確認改道後可點原路線鏡頭、週期／車程正確，循環首輪回 `queued` 且只見一筆。另操作切換路線、重新選點與編輯起訖文字，確認面板關閉
 - [x] 10.3 分開驗收：① 回堵時 POST `stop`，消費端收到 `offline` 後重查，確認立即移除加成、顯示中斷且沒有遲到事件復活；② 重新建立回堵後模擬靜默斷訊（不發 `offline`），超過 `QUEUE_STALE_S` 後等下次檢查再查，確認 `stale`；③ 有 `signal_roi` 時驗證單段即時接受、正常結束發 `segment_ended` 並撤銷該來源的加成，失敗案例用假來源驗證回 idle
-- [ ] 10.4 檢視評估報告中的誤判週期，整理原因（遮擋、ID 切換、機車漏檢等），寫入 `reports/error-analysis.md`（`evaluation.md` 每次評估都會重寫）
 - [x] 10.5 更新 `references/system-architecture.md` 的架構圖，加入 cctv-service 與 `queue.event`
 - [x] 10.6 錄製 Demo 影片（只呈現去識別化的辨識畫面），說明程式與操作流程
 - [x] 10.7 歸檔前依 D5 核對 `astar-routing` 與 `weight-provider` 對基礎權重及回堵加成的描述；若相依 change 尚未歸檔，留給最後一次歸檔的核對清單，避免覆蓋已生效的權重規則
@@ -130,3 +122,19 @@
 - [x] 12.4 人工誤判分析改存 `reports/error-analysis.md`，重跑評估不會覆蓋；`tests/test_train_eval.py` 驗證
 - [x] 12.5 新增 `.github/workflows/ci-cctv-service.yml`，執行 lock 檢查、lint 與測試；已在 Linux 容器以相同步驟驗證
 - [x] 12.6 以三級加時與禁轉路網重錄 10.6 的 Demo 影片，全程標示模擬資料；同一隔離環境端到端驗證 12.1 與 12.2，結果記入 `references/cctv-queue-acceptance.md`。模擬素材不抵扣 3.x、6.4、10.2 或 10.4
+- [x] 12.7 在 `cctv-dataset-evaluation` 明訂準確度實測值只能取自實拍測試集，模擬素材須標明且不寫入正式標註、切分、模型或報告；核對驗收文件與 Demo 影片符合
+
+## 13. 移至後續 change（2026-12-22）
+
+使用者決定先以模擬素材展示。以下任務需要實拍影片，**未完成**，移至 `validate-cctv-field-footage`，原編號保留供查：
+
+| 原任務 | 內容 | 新任務 |
+|---|---|---|
+| 3.1 | 選點與量測 `P` | 1.1 |
+| 3.2 | 攝影機設定與進入路段 | 1.2、1.3 |
+| 3.4 | 錄製至少 60 個可用週期 | 2.1 |
+| 3.5 | 逐週期標註 | 2.2 |
+| 3.6 | 資料集切分 | 2.3 |
+| 6.4 | 實拍訓練與評估 | 3.1 |
+| 10.2 | 實拍 Demo 驗收 | 4.1 |
+| 10.4 | 誤判原因分析 | 3.2 |

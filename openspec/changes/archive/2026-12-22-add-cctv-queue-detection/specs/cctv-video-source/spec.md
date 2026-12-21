@@ -15,7 +15,7 @@
 ### Requirement: 攝影機設定檔
 cctv-service SHALL 從 `backend/cctv-service/config/cameras.json` 載入監測攝影機設定。每支攝影機 SHALL 包含：`camera_id`（唯一的 TDX `CCTVID`，非空且為單一安全路徑段）、`ccd_id`、`name`（去除前後空白後非空）、`intersection`（`lat`、`lng`）、`approach_bearing_deg`（被監測方向的行進方位角，0 為正北、順時針，範圍 `[0, 360)`）、`cycle_length_s`（該路口的號誌週期秒數，> 0，用於判斷週期是否連續）、`lane_polygon`（像素座標，至少 3 點）、`stop_line`（兩個像素點）、`upstream_side_point`（停止線上游側的一個像素點）、`signal_roi`（`[x, y, w, h]` 或 `null`）、`replay_clips`（重播清單，錄製片段 `session_id` 陣列，依播放順序排列，可為空）。
 
-第一週選定路口前 SHALL 分別量測尖峰、離峰的相鄰綠燈起點間隔 `P`，確認各時段的有效週期設定 `C` 符合 `0.75C < P ≤ 1.5C`。預設使用攝影機的 `cycle_length_s`；重播片段可在 sidecar 填入正數 `cycle_length_s` 覆寫，僅適用該段。超界的時段 SHALL 先重新校準或換路口，SHALL NOT 直接用不適用的 `C` 認定跨段連續。
+選定路口前 SHALL 分別量測尖峰、離峰的相鄰綠燈起點間隔 `P`，確認各時段的有效週期設定 `C` 符合 `0.75C < P ≤ 1.5C`。預設使用攝影機的 `cycle_length_s`；重播片段可在 sidecar 填入正數 `cycle_length_s` 覆寫，僅適用該段。超界的時段 SHALL 先重新校準或換路口，SHALL NOT 直接用不適用的 `C` 認定跨段連續。
 
 #### Scenario: 設定有效
 - **WHEN** cctv-service 啟動且設定檔每支攝影機欄位齊全、格式正確
