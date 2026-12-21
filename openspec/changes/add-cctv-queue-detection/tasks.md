@@ -129,3 +129,4 @@
 - [x] 12.3 規格與設計改為現行行為：以最後一段道路幾何比對方位角，重複經過進口時每次計入；歸檔核對清單加入 `enforce-car-routing-restrictions`
 - [x] 12.4 人工誤判分析改存 `reports/error-analysis.md`，重跑評估不會覆蓋；`tests/test_train_eval.py` 驗證
 - [x] 12.5 新增 `.github/workflows/ci-cctv-service.yml`，執行 lock 檢查、lint 與測試；已在 Linux 容器以相同步驟驗證
+- [x] 12.6 以三級加時與禁轉路網重錄 10.6 的 Demo 影片，全程標示模擬資料；同一隔離環境端到端驗證 12.1 與 12.2，結果記入 `references/cctv-queue-acceptance.md`。模擬素材不抵扣 3.x、6.4、10.2 或 10.4
