@@ -192,8 +192,10 @@ npm run build          # full production build → dist/
   replicas in the same consumer group, a reply can land on the instance that
   isn't waiting and the request times out (504). Scaling out needs reply
   routing per instance first.
-- **ETAs are optimistic.** Free-flow speeds plus a fixed per-signal wait,
-  corrected by live VD speeds where detectors exist.
+- **ETAs are approximate.** They combine live VD speeds with a fixed 20 s wait
+  per signal. On nine routes compared with Google Maps on 2026-12-22, all were
+  within ±50% (mean absolute gap 18%), but congested trips can be
+  underestimated. See `references/taipei-opendata-rebuild-implementation.md`.
 - **Address search is explicit** (Enter / 搜尋 button), not autocomplete: the
   public Nominatim service forbids autocomplete use.
 - **Parking availability is only offered while fresh.** Readings older than

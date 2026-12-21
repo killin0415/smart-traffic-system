@@ -1,16 +1,16 @@
 ## REMOVED Requirements
 
 ### Requirement: TDX Live API 定時拉取
-**Reason**: 整個 capability 被新的 `vd-live-traffic` 取代。data.taipei VD 動態 XML 提供同等功能（5 min 即時平均車速、含 lane-level 細節、不需 OAuth）且資料源是交工處原始資料，比 TDX 二手資料延遲低。
+**Reason**: 整個 capability 被 `vd-live-traffic` 取代。改用同樣由 TDX 提供的 VD（車輛偵測器）API，內容細到車道，且不需要路段 ID 對照。
 
 **Migration**:
 1. 拿掉 `src/agents/traffic.py`，改用 `src/agents/vd_traffic.py`
-2. 拿掉 `TDX_CLIENT_ID` / `TDX_CLIENT_SECRET` 環境變數（VD endpoint 不需 OAuth）
+2. `TDX_CLIENT_ID` / `TDX_CLIENT_SECRET` 保留，供 VD API 認證
 3. 環境變數 `TDX_LIVE_REFRESH_SECONDS` 改名 `VD_REFRESH_SECONDS`（預設仍 300）
 4. lifespan 中 `run_periodic_refresh(graph, async_session)` 改 `run_periodic_vd_refresh(graph, weight_provider, async_session)`
 
 ### Requirement: 即時資料寫入 Redis
-**Reason**: data.taipei VD 改用 PostgreSQL 直接查詢 `vd_reading` hypertable 即可，不再經過 Redis cache。Redis cache 在原設計是為了「跨 agent 即時查路況」，但實作後發現只有 routing agent 會用，且 hypertable 查詢本身已夠快（< 10ms）。
+**Reason**: VD 讀數改用 PostgreSQL 直接查詢 `vd_reading` hypertable 即可，不再經過 Redis cache。Redis cache 在原設計是為了「跨 agent 即時查路況」，但實作後發現只有 routing agent 會用，且 hypertable 查詢本身已夠快（< 10ms）。
 
 **Migration**:
 1. 移除 `traffic:section:*` Redis key 寫入邏輯
@@ -34,7 +34,7 @@
 3. `MAX_CONGESTION_FACTOR` 常數移除
 
 ### Requirement: TDX Section ID 與 Edge 的 Mapping
-**Reason**: data.taipei VD 沒有 TDX SectionID 概念。改用空間 snap：`vd_static.snapped_road_class` 在 graph build 完後一次性算好（PostGIS `ST_DWithin` 100m）。
+**Reason**: VD 沒有 TDX SectionID。改用空間 snap：`vd_static.snapped_road_class` 在 graph build 完後一次性算好（PostGIS `ST_DWithin` 100m）。
 
 **Migration**:
 1. `traffic_edge.tdx_section_id` 欄位刪除

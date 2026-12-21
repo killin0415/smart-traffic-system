@@ -175,13 +175,8 @@ follow-up change, not this one.
 
 ## Sign-off
 
-After both gates clear, flip the two checkboxes in
-`openspec/changes/taipei-opendata-rebuild/tasks.md`:
-
-- `- [ ] 11.2 manual acceptance: ...` → `- [x] 11.2 ...`
-- `- [ ] 11.3 manual acceptance: ...` → `- [x] 11.3 ...`
-
-Then archive with `/opsx:archive`.
+Both gates passed and the change was archived on 2026-12-22. Results are in
+`references/taipei-opendata-rebuild-implementation.md` §"ETA vs Google Maps".
 
 ---
 

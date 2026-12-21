@@ -1,3 +1,9 @@
+> **歸檔註記（2026-12-22）**：本文件保留當初的提案。實作後有幾處改變，以歸檔時更新的 specs 與程式為準：
+> - 即時 VD 改用 TDX Live VD API（需要 `TDX_CLIENT_ID` / `TDX_CLIENT_SECRET`），因為 data.taipei 的 `GetVDDATA.xml` 自 2024-11 起停更。
+> - 路網由 data-init 直接從 OSM 建立並附快照（`enforce-car-routing-restrictions`），不再經過 `osm2pgsql` 與 `build_graph_from_osm.sql`；這兩個舊腳本只留給測試使用。
+> - 停車場改用 TCMSV XML，測速照相改為依拍攝方向對應路段。
+> - `road-network-import` 不刪除，保留「可驗證的正式汽車圖」；只有 `tdx-live-traffic` 主規格刪除。
+
 ## Why
 
 現行台北路網用 TDX `Section + SectionShape` API，限縮在信義/松山一塊 4×4 km bounding box 只抓到 81 條路段（巷弄全缺，主幹道也不完整），且 `SpeedLimit` 是用 `RoadClass` 推估而非真實值。A* 用 `base_weight = length / speed_limit` 做 free-flow 估算 → 已知 ETA 比 Google Maps **樂觀 3-4 倍**（見 `eta_accuracy_followup` 開放問題）。換句話說：**路網覆蓋差 + 速度估算錯**兩個根本性問題同時存在。

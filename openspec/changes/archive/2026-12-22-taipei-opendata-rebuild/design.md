@@ -1,3 +1,9 @@
+> **歸檔註記（2026-12-22）**：本文件保留當初的提案。實作後有幾處改變，以歸檔時更新的 specs 與程式為準：
+> - 即時 VD 改用 TDX Live VD API（需要 `TDX_CLIENT_ID` / `TDX_CLIENT_SECRET`），因為 data.taipei 的 `GetVDDATA.xml` 自 2024-11 起停更。
+> - 路網由 data-init 直接從 OSM 建立並附快照（`enforce-car-routing-restrictions`），不再經過 `osm2pgsql` 與 `build_graph_from_osm.sql`；這兩個舊腳本只留給測試使用。
+> - 停車場改用 TCMSV XML，測速照相改為依拍攝方向對應路段。
+> - `road-network-import` 不刪除，保留「可驗證的正式汽車圖」；只有 `tdx-live-traffic` 主規格刪除。
+
 ## Context
 
 ### 現狀
