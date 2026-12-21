@@ -5,10 +5,12 @@ on:
     branches: [master, develop]
     paths:
       - 'backend/main-service/**'
+      - '.github/workflows/ci-main-service.yml'
   pull_request:
     branches: [master, develop]
     paths:
       - 'backend/main-service/**'
+      - '.github/workflows/ci-main-service.yml'
 
 jobs:
   build:
@@ -71,3 +73,10 @@ jobs:
         with:
           name: main-service-test-results
           path: backend/main-service/build/reports/tests/
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build main-service image
+        run: docker build -t stm/main-service:ci backend/main-service
