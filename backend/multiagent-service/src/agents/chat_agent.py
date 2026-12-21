@@ -154,7 +154,7 @@ class ChatAgent:
             result = await plan_route(**args)
         except Exception as exc:
             logger.exception("plan_route tool execution failed: %s", exc)
-            return json.dumps({"routes": [], "error": str(exc)})
+            return json.dumps({"routes": [], "error": "internal error"})
         if not result.get("error"):
             # chat.response.route_payload is a single object, so a second
             # successful call within the same turn overwrites the first —

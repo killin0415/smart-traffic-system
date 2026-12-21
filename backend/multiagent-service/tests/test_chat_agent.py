@@ -429,3 +429,15 @@ async def test_history_trims_oldest_turn_after_max_turns_plus_one(_wired_runtime
         {"role": "user", "content": "user-2"},
         {"role": "assistant", "content": "reply to user-2"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_tool_failure_does_not_send_details_to_the_model(caplog):
+    agent = ChatAgent(api_key="test-key")
+    with patch(
+        "src.agents.chat_agent.plan_route",
+        AsyncMock(side_effect=RuntimeError("SELECT secret FROM speed_camera")),
+    ):
+        out = await agent._execute_tool("plan_route", "{}", {"payload": None})
+    assert json.loads(out) == {"routes": [], "error": "internal error"}
+    assert "SELECT secret FROM speed_camera" in caplog.text

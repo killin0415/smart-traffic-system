@@ -182,11 +182,12 @@ class TestHandleRouteRequest:
         assert "error" in value
         assert value["queue_baseline"] is None
 
-    def test_planning_exception_includes_null_baseline(self):
+    def test_planning_exception_hides_details_but_logs_them(self, caplog):
+        # The frontend shows `error` as is, so a database error must not reach it.
         def fail(coro, loop):
             coro.close()
             future = MagicMock()
-            future.result.side_effect = RuntimeError("failed to plan")
+            future.result.side_effect = RuntimeError("SELECT secret FROM speed_camera")
             return future
 
         with (
@@ -199,8 +200,10 @@ class TestHandleRouteRequest:
                 "origin_lat": 25, "origin_lng": 121, "dest_lat": 26, "dest_lng": 122,
             })
         value = publish.call_args.kwargs["value"]
-        assert value["routes"] == [] and "failed to plan" in value["error"]
+        assert value["routes"] == []
+        assert value["error"] == "routing failed: internal error"
         assert value["queue_baseline"] is None
+        assert "SELECT secret FROM speed_camera" in caplog.text
 
 
 def _wire_runtime_for_route_test(monkeypatch_runtime: MagicMock) -> MagicMock:

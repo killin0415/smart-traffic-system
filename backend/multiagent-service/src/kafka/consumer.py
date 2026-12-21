@@ -361,7 +361,13 @@ def handle_route_request(key: str, data: dict):
         result = future.result(timeout=timeout)
     except Exception as e:
         future.cancel()
-        reason = "timed out" if isinstance(e, concurrent.futures.TimeoutError) else str(e)
+        # `error` is shown to the user as is: details such as SQL go to the log only.
+        if isinstance(e, concurrent.futures.TimeoutError):
+            reason = "timed out"
+            logger.warning("[Route Handler] correlation_id=%s timed out", correlation_id)
+        else:
+            reason = "internal error"
+            logger.error("[Route Handler] correlation_id=%s failed: %s", correlation_id, e)
         publish_message(
             topic="route.response",
             key=correlation_id,
