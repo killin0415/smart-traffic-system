@@ -2,8 +2,9 @@
 
 本次僅 apply，未歸檔。現行 `openspec/specs/astar-routing` 的「動態 weight 更新」
 仍描述舊的 congestion factor，`weight-provider` 主規格也還沒建立。
-`taipei-opendata-rebuild`、`tune-eta-signal-density` 和本 change 可能用不同順序歸檔；
-最後一個歸檔者請檢查以下三點，不要直接以較早的整段 delta 蓋過其他規則。
+`taipei-opendata-rebuild`、`tune-eta-signal-density`、`enforce-car-routing-restrictions`
+和本 change 可能用不同順序歸檔；最後一個歸檔者請檢查以下四點，不要直接以較早的
+整段 delta 蓋過其他規則。
 
 - [ ] 將 [開放資料重建的 A*](../taipei-opendata-rebuild/specs/astar-routing/spec.md)
   「動態 weight 更新」及 [weight-provider](../taipei-opendata-rebuild/specs/weight-provider/spec.md)
@@ -19,6 +20,11 @@
   同值取 ID 字典序最小者，無有效鏡頭時加零。VD 重建後重套一次，事件、
   離線或過期時同步更新正反向 adjacency。再次執行 `test_queue_overlay.py`
   和 `test_routing_queue.py`，確認未重複累加，且比較路徑仍共用成本模型。
+
+- [ ] [汽車禁轉規則](../enforce-car-routing-restrictions/specs/astar-routing/spec.md)
+  與開放資料重建、號誌密度調整都修改 `astar-routing`。保留依來向搜尋、起訖點投影到
+  道路幾何，以及「實際重訪進口每次各收一次，同次多鏡頭只收最大值」，並確認與本 change
+  的 `queue_delay_min` 說法相同；起點或終點在進入路段中途時，未抵達進口就不加時。
 
 若相關 change 已移至 archive，請依 change 名稱在 `openspec/changes/archive/`
 尋找同名 spec，並以當時已合併的主規格為準。

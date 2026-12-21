@@ -41,6 +41,9 @@ uv run python scripts/record_cctv_clip.py --camera-id <CCTVID> --ccd-id <播放�
 整段不報 P。寫入的幀若有時間戳遺失、重複、倒退或跳變而補時、重設時基，
 `capture_time_estimated` 為 true；即使補時後連續也不報 P。只有時間序列的
 舊片會提示無法核對時基修補，兩欄都缺的舊片只顯示 MP4 時間並提示人工核對。
+有標註的片段在重播、訓練與評估前也用同一套規則檢查，並要求 MP4 時間與擷取時間
+相差不超過片長的 5%；不符時重播 API 回 409，訓練與評估中止。標了 `no_valid_cycle`
+的片段不受限。這類影片需要重錄，不能靠修改秒數補救。
 **校準秒數不是標註秒數**：重播、人工標註仍依 MP4 時間。`duration_s` 是幀數
 除以幀率，再以請求秒數為上限；幀數取整可能差半幀。
 
@@ -72,7 +75,8 @@ uv run python scripts/record_cctv_clip.py --camera-id <CCTVID> --ccd-id <播放�
 
 3. 在 `../multiagent-service` 設定 `DATABASE_URL` 後執行
    `uv run python scripts/check_cctv_approach.py`。用路名、方位角及兩端座標核對
-   實際進入路段，避開路口內的短連接線。調整座標或方向後重新檢查。
+   實際進入路段，避開路口內的短連接線。調整座標或方向後重新檢查；只需重建並重啟
+   cctv-service，路線服務收到下一筆判讀時會改用新的進入路段。
 
 ## 人工標註與訓練
 
@@ -94,7 +98,8 @@ uv run python scripts/evaluate_queue.py
 
 檢查 `models/queue_tree.joblib`、`reports/queue_tree.txt` 以及
 `reports/evaluation.{md,json}`。MAE > 2 或 F1 < 0.80 會回傳 1。
-逐筆檢查誤判以區分遮擋、漏檢、追蹤 ID 改變等因素；沒有實測資料時不提供分數。
+逐筆檢查誤判以區分遮擋、漏檢、追蹤 ID 改變等因素，寫在 `reports/error-analysis.md`；
+`evaluation.md` 每次評估都會重寫。沒有實測資料時不提供分數。
 Compose 內設定、標註、模型均在建置時複製，變更後要重建服務；
 原片與 sidecar 則從主機唯讀掛載至 `/clips`。
 

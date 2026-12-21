@@ -84,7 +84,8 @@
 
 ### D6. 攝影機到 approach edge 的對應
 
-- 第一次收到某 `camera_id` 的事件時才對應，並快取結果：以事件中的路口座標找 60 m（模組常數 `QUEUE_SNAP_RADIUS_M`）內最近、`has_signal=True` 的 node；找不到就取 60 m 內最近的 node。再選出 `target_node_id` 為該 node、且 `source → target` 方位角與 `approach_bearing_deg` 相差 ≤ 35° 的 edge。
+- 第一次收到某 `camera_id` 的事件時才對應，並快取結果：以事件中的路口座標找 60 m（模組常數 `QUEUE_SNAP_RADIUS_M`）內最近、`has_signal=True` 的 node；找不到就取 60 m 內最近的 node。再選出 `target_node_id` 為該 node、且最後一段道路幾何的方位角與 `approach_bearing_deg` 相差 ≤ 35° 的 edge；彎路的起訖連線可能指向別的方向，沒有幾何時才用兩端點。
+- 快取以座標與方位角為準。校正 `cameras.json` 只會重啟 cctv-service，所以後續事件的座標或方位角改變時，先移除該鏡頭在舊 edge 的貢獻再重新對應，不要求重啟 multiagent-service。
 - 一支攝影機可能對應到多條 approach edge（例如主線與匝道同方向匯入）。但一條路線是簡單路徑，經過路口 node 時只會從其中一條 edge 進入，所以在**單一路線**的 `queue_cameras` 中，`approach_coordinates` 只描述該路線實際經過的那條 edge。
 - 對應不到任何 edge 時記 WARNING；攝影機狀態仍保留，只是不會加成，也不會出現在任何路線上。
 - 第一週用 `backend/multiagent-service/scripts/check_cctv_approach.py` 共用正式對應函式，列印候選 node、edge ID、道路名、方位角及端點座標，疊到路網上核對進入停止線前的方向。若選到分隔島間或路口內的短連接線，調整路口座標／方位角再驗證，必要時換路口；不把臨時 edge ID 寫入設定。
@@ -93,7 +94,7 @@
 ### D7. 改道前後比較：固定快照，以同一成本模型比較
 
 - **快照**：`plan_optimal_route()` 在第一次 `find_top_k_routes()` 前呼叫 `snapshot()`（無此方法視為空快照）。快照包括每條已對應 edge 的 ID、基礎權重、實際加成（含 0）、全部 `camera_ids` 及勝者 ID（可空），以及對應攝影機的不可變副本（含未加成者）：ID、名稱、座標、狀態、連續數、`cycles`、`snapshot_url`、`observed_at`。巢狀陣列也不能引用可變狀態。
-- 快照、最終 bbox 的搜尋與原路線計算都在 `plan_optimal_route()` 第一個 await 前同步完成。其後只用快照、已算好的成本、靜態拓撲及 DB 附加資料（測速、停車、幾何），不再讀可變權重或即時攝影機狀態。`queue_delay_min` 對經過的每條 edge 加總一次後才轉分鐘、取小數 2 位；不累加攝影機的顯示值。
+- 快照、最終 bbox 的搜尋與原路線計算都在 `plan_optimal_route()` 第一個 await 前同步完成。其後只用快照、已算好的成本、靜態拓撲及 DB 附加資料（測速、停車、幾何），不再讀可變權重或即時攝影機狀態。`queue_delay_min` 對每次抵達的進口加總後才轉分鐘、取小數 2 位；不累加攝影機的顯示值。禁轉規則（`enforce-car-routing-restrictions`）可能讓合法路線重複經過同一進口，此時每次各收一次，與搜尋成本一致。
 - **原路線**：快照中有加成時，以 `astar(graph, start_id, end_id, weight_overrides={加成 edge: 基礎權重}, search_box=bbox)` 算出「不考慮回堵」的原路線，`bbox` 與產生最終 `raw_routes` 的那次相同，不修改 graph。
 - **車程**：一律用 `route_cost_hours()`（edge 權重加總 + 路徑內部號誌停等），與 A* 搜尋、`find_top_k_routes()` 排序、`estimated_time_min` 是同一個成本模型。維持 `SIGNAL_PENALTY_SECONDS` 預設 20 秒，只計路徑內部 `has_signal` 節點，不依間距合併，不套用其他 change 的密度係數。原路線在回堵下的車程 = `route_cost_hours(原路線)`；不含回堵的車程 = 上式減去原路線經過的加成總和。
 - **時間明細**：候選路線成本固定後、第一次等待 DB 之前拆出 `time_breakdown`：`signal_count`、`signal_seconds`、`queue_seconds` 及 `driving_seconds`（未四捨五入總秒數扣除號誌與該路線快照加時）。API 的秒數保留至毫秒，`estimated_time_min`、`queue_delay_min` 仍由原始值獨立取小數 2 位。
@@ -112,7 +113,7 @@
 - `src/taipei_player.py` 依播放頁的取流程序實作：`GET /live/_api/camera/by-ccd/{ccd_id}` 取得 `fqid`、`name`、`state` → `POST /api/initVideoWithIP` → 每 2 秒 `POST /api/checkVideoStatus`，最多 30 次，等到 `status == "ready"` 取得 HLS `path` → 以 OpenCV 讀取。
 - 錄製腳本與單段即時擷取共用 client。先驗證 `duration_s` 是 1–150 的整數，無自動重試或連錄。HTTP 429 只能在上述三個播放頁 API 的回應中判定；HLS 開啟後不從解碼錯誤猜測 HTTP 狀態。
 - **阻塞保護**：HTTP 請求、開啟串流及讀幀均設有限期限。以可取消的讀取器或可終止的獨立讀取程序監督阻塞操作，不只在 `read()` 返回後看時鐘。取流開啟後用單調時鐘限制首幀及相鄰影格的等待（`CCTV_FRAME_TIMEOUT_S`，預設 10 秒），首幀起算的片段截止時間若更早就先正常結束。停止或逾時時釋放讀取器，不接受遲到影格，不殘留背景取流。
-- **校準用時間**：固定幀率 MP4 遇到漏幀可能壓短時間。錄影 sidecar 的 `capture_offsets_us` 保留每個寫入影格的 `elapsed_s`（標準化播放時間轉整數微秒）。離線檢查先核對片段 ID、筆數、首值 0、嚴格遞增及 0–150 秒；相鄰缺口 ≥ 1 秒足以遮住整個燈色穩定窗，整段不報 P。`capture_time_estimated` 只彙總實際寫入的影格；PTS 遺失、重複、倒退或大幅跳動時，即時模式原有的補時或重設時基可能把缺口縮成一幀，故設為 true 並拒絕校準。標記格式錯誤、有標記卻缺時間序列也拒絕。只有序列的舊片提示時基未核實，兩欄皆缺才顯示 MP4 時間及警告。時間序列僅用於校準，不更動人工標註、重播或事件時鐘。
+- **校準用時間**：固定幀率 MP4 遇到漏幀可能壓短時間。錄影 sidecar 的 `capture_offsets_us` 保留每個寫入影格的 `elapsed_s`（標準化播放時間轉整數微秒）。離線檢查先核對片段 ID、筆數、首值 0、嚴格遞增及 0–150 秒；相鄰缺口 ≥ 1 秒足以遮住整個燈色穩定窗，整段不報 P。`capture_time_estimated` 只彙總實際寫入的影格；PTS 遺失、重複、倒退或大幅跳動時，即時模式原有的補時或重設時基可能把缺口縮成一幀，故設為 true 並拒絕校準。標記格式錯誤、有標記卻缺時間序列也拒絕。只有序列的舊片提示時基未核實，兩欄皆缺才顯示 MP4 時間及警告。時間序列不更動人工標註、重播或事件時鐘，但決定片段能否使用：有標註的片段在重播預檢、訓練與評估前套用同一套檢查，並要求每幀的 MP4 時間與擷取時間相差不超過片長的 5%（沿用重播速度的容許值）。否則校準得到的 `C` 是真實秒數，重播量到的 `Δ` 卻是壓縮或拉長後的秒數，連續判斷與加時都會錯。沒有時間序列的舊片與合成素材無從比對，照常接受。
 - **來源結束原因**：worker 依 D12 發出一次 `offline`；獨立錄製腳本只在錄滿時成功，錯誤時以非零 exit code 回報，已有影格則保留影片並在 sidecar 記 `truncated: true` 及 `reason`。
 
   | 原因 | 情況 |
