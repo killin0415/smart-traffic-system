@@ -4,7 +4,7 @@
 -- (`traffic_node`, `traffic_edge`).
 --
 -- Pipeline:
---   1. Filter `planet_osm_line` to driveable highways (no pedestrian/bike/etc.)
+--   1. Filter `planet_osm_line` to car-usable highways (class allowlist + access tags)
 --   2. ST_DumpPoints + ST_SnapToGrid(0.00005 deg ~ 5.5 m) -> unique nodes
 --   3. INSERT traffic_node (incl. geom)
 --   4. Walk vertex pairs along each filtered way -> raw traffic_edge rows.
@@ -57,11 +57,27 @@ SELECT
                                       AS parsed_maxspeed,
     way                               AS geom_3857
 FROM planet_osm_line
-WHERE highway IS NOT NULL
-  AND highway NOT IN (
-        'pedestrian', 'footway', 'cycleway', 'track', 'steps', 'path',
-        'bridleway', 'corridor', 'platform', 'construction', 'proposed'
-  );
+-- Road classes a private car may use. An allowlist, not a denylist, so
+-- busway / elevator / raceway etc. never enter the graph. Keep in sync with
+-- CAR_ROAD_CLASSES in backend/multiagent-service/src/agents/routing.py.
+WHERE highway IN (
+        'motorway', 'motorway_link', 'trunk', 'trunk_link',
+        'primary', 'primary_link', 'secondary', 'secondary_link',
+        'tertiary', 'tertiary_link', 'unclassified', 'residential',
+        'living_street', 'service', 'road'
+  )
+  -- Car access (osm2pgsql --hstore keeps these tags in `tags`). The most
+  -- specific tag present wins: motorcar > motor_vehicle > vehicle > access,
+  -- so access=no + motorcar=yes stays and access=yes + motor_vehicle=no goes.
+  -- destination / delivery / customers stay: the trip may end there.
+  AND COALESCE(
+        NULLIF(tags -> 'motorcar', ''),
+        NULLIF(tags -> 'motor_vehicle', ''),
+        NULLIF(tags -> 'vehicle', ''),
+        NULLIF(tags -> 'access', ''),
+        'yes'
+      ) NOT IN ('no', 'private', 'agricultural', 'forestry', 'emergency', 'military')
+  AND COALESCE(tags -> 'service', '') <> 'emergency_access';
 
 -- Reproject to 4326 once.
 DROP TABLE IF EXISTS _ways_4326;

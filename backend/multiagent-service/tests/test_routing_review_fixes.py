@@ -364,3 +364,20 @@ async def test_plan_route_returns_polyline_alongside_node_coordinates():
     assert r0["polyline"] == [
         [25.000, 121.500], [25.003, 121.501], [25.002, 121.504], [25.000, 121.508],
     ]
+
+
+def test_graph_build_sql_uses_same_car_classes_and_access_filter():
+    """build_graph_from_osm.sql must keep the allowlist in sync with
+    CAR_ROAD_CLASSES and filter by car access tags (review #03)."""
+    import re
+    from pathlib import Path
+
+    sql = (Path(__file__).resolve().parents[3] / "scripts" / "build_graph_from_osm.sql").read_text(
+        encoding="utf-8"
+    )
+    block = re.search(r"WHERE highway IN \((.*?)\)", sql, re.S).group(1)
+    sql_classes = set(re.findall(r"'([a-z_]+)'", block))
+    assert sql_classes == set(routing.CAR_ROAD_CLASSES)
+    for tag in ("motorcar", "motor_vehicle", "vehicle", "access"):
+        assert f"tags -> '{tag}'" in sql
+    assert "'private'" in sql and "'no'" in sql
