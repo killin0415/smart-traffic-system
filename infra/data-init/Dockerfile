@@ -29,7 +29,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         curl \
         ca-certificates
 
-COPY --from=ghcr.io/astral-sh/uv:0.5.13 /uv /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.8.11 /uv /usr/local/bin/
 
 # Versions pinned to backend/multiagent-service/uv.lock.
 RUN --mount=type=cache,target=/root/.cache/uv \
