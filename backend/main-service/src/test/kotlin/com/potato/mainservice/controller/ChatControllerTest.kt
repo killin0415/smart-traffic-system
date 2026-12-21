@@ -27,9 +27,23 @@ class ChatControllerTest {
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build()
     }
 
+    private fun stubReply(json: String) {
+        whenever(pendingRequestStore.request(any(), any(), any())).thenAnswer { inv ->
+            inv.getArgument<() -> Any?>(2).invoke()
+            json
+        }
+    }
+
+    private fun stubFailure(error: Throwable) {
+        whenever(pendingRequestStore.request(any(), any(), any())).thenAnswer { inv ->
+            inv.getArgument<() -> Any?>(2).invoke()
+            throw error
+        }
+    }
+
     @Test
     fun `POST message should return 200 with reply when agent responds`() {
-        whenever(pendingRequestStore.await(any(), eq(30))).thenReturn(
+        stubReply(
             """{"reply":"你好！","suggested_actions":["查看路況"]}"""
         )
 
@@ -43,13 +57,13 @@ class ChatControllerTest {
             jsonPath("$.suggested_actions[0]") { value("查看路況") }
         }
 
-        verify(pendingRequestStore).register(any())
+        verify(pendingRequestStore).request(any(), any(), any())
         verify(chatRequestProducer).send(any(), eq("s1"), eq("hello"))
     }
 
     @Test
     fun `POST message should return 504 when agent times out`() {
-        whenever(pendingRequestStore.await(any(), any())).thenAnswer { throw TimeoutException("timeout") }
+        stubFailure(TimeoutException("timeout"))
 
         mockMvc.post("/api/v1/chat/message") {
             contentType = MediaType.APPLICATION_JSON
@@ -63,7 +77,7 @@ class ChatControllerTest {
 
     @Test
     fun `POST message should register correlationId before sending`() {
-        whenever(pendingRequestStore.await(any(), eq(30))).thenReturn(
+        stubReply(
             """{"reply":"ok","suggested_actions":[]}"""
         )
 
@@ -73,14 +87,14 @@ class ChatControllerTest {
         }
 
         inOrder(pendingRequestStore, chatRequestProducer) {
-            verify(pendingRequestStore).register(any())
+            verify(pendingRequestStore).request(any(), any(), any())
             verify(chatRequestProducer).send(any(), any(), any())
         }
     }
 
     @Test
     fun `POST message should deserialize snake_case route_payload into routeResult with @JsonAlias`() {
-        whenever(pendingRequestStore.await(any(), eq(30))).thenReturn(
+        stubReply(
             """{
               "reply":"已為您規劃路線",
               "suggested_actions":[],
@@ -123,7 +137,7 @@ class ChatControllerTest {
 
     @Test
     fun `POST message should set routeResult to null when route_payload is malformed`() {
-        whenever(pendingRequestStore.await(any(), eq(30))).thenReturn(
+        stubReply(
             """{
               "reply":"路線好像怪怪的",
               "suggested_actions":[],
@@ -143,7 +157,7 @@ class ChatControllerTest {
 
     @Test
     fun `POST message should set routeResult to null when route_payload absent`() {
-        whenever(pendingRequestStore.await(any(), eq(30))).thenReturn(
+        stubReply(
             """{"reply":"沒有路線意圖","suggested_actions":[]}"""
         )
 

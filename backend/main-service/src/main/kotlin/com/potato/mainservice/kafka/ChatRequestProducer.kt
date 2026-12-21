@@ -2,6 +2,8 @@ package com.potato.mainservice.kafka
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.kafka.core.KafkaTemplate
+import org.springframework.kafka.support.SendResult
+import java.util.concurrent.CompletableFuture
 import org.springframework.stereotype.Component
 
 @Component
@@ -14,7 +16,7 @@ class ChatRequestProducer(
         const val TOPIC = "chat.request"
     }
 
-    fun send(correlationId: String, sessionId: String, content: String) {
+    fun send(correlationId: String, sessionId: String, content: String): CompletableFuture<SendResult<String, String>> {
         val payload = objectMapper.writeValueAsString(
             mapOf(
                 "correlation_id" to correlationId,
@@ -22,6 +24,6 @@ class ChatRequestProducer(
                 "content" to content,
             )
         )
-        kafkaTemplate.send(TOPIC, correlationId, payload)
+        return kafkaTemplate.send(TOPIC, correlationId, payload)
     }
 }

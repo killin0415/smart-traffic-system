@@ -16,6 +16,8 @@ class ChatRequestProducerTest {
     @BeforeEach
     fun setUp() {
         kafkaTemplate = mock()
+        whenever(kafkaTemplate.send(any<String>(), any<String>(), any<String>()))
+            .thenReturn(java.util.concurrent.CompletableFuture())
         objectMapper = jacksonObjectMapper()
         producer = ChatRequestProducer(kafkaTemplate, objectMapper)
     }

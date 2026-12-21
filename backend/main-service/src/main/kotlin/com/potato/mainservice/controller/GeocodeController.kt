@@ -4,14 +4,12 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.potato.mainservice.domain.GeocodeResponse
 import com.potato.mainservice.kafka.GeocodeRequestProducer
 import com.potato.mainservice.kafka.PendingRequestStore
+import com.potato.mainservice.kafka.PublishFailedException
 import org.springframework.http.HttpStatus
-import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
 import java.util.UUID
 import java.util.concurrent.TimeoutException
-
-private val JSON_UTF8: MediaType = MediaType.parseMediaType("application/json;charset=UTF-8")
 
 @RestController
 @RequestMapping("/api/v1/geocode")
@@ -43,17 +41,16 @@ class GeocodeController(
         val effectiveLimit = (limit ?: DEFAULT_LIMIT).coerceIn(MIN_LIMIT, MAX_LIMIT)
 
         val correlationId = UUID.randomUUID().toString()
-        pendingRequestStore.register(correlationId)
-        geocodeRequestProducer.send(correlationId, query, cityHint, effectiveLimit)
-
         return try {
-            val responseJson = pendingRequestStore.await(correlationId, 30)
+            val responseJson = pendingRequestStore.request(correlationId, PendingRequestStore.DEFAULT_TIMEOUT_SECONDS) {
+                geocodeRequestProducer.send(correlationId, query, cityHint, effectiveLimit)
+            }
             val response = objectMapper.readValue(responseJson, GeocodeResponse::class.java)
             ResponseEntity.ok(response)
         } catch (e: TimeoutException) {
-            ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT)
-                .contentType(JSON_UTF8)
-                .body(mapOf("error" to "Multiagent service did not respond within 30 seconds"))
+            gatewayTimeout()
+        } catch (e: PublishFailedException) {
+            brokerUnavailable()
         }
     }
 }
