@@ -34,7 +34,7 @@ multiagent-service 啟動時 SHALL 從 DB 載入 TrafficNode、TrafficEdge（含
 
 #### Scenario: 巷內起訖與單行
 - **WHEN** 最近的道路位在巷內或有方向性
-- **THEN** SHALL 依實際折線位置與可行方向進出，雙向道路可選合法方向，恰在端點可使用該路口，不可因無解換至別側道路
+- **THEN** SHALL 依實際折線位置與可行方向進出，雙向道路可選合法方向，恰在端點可使用該路口，不可因無解換至別側道路；唯一例外是該端道路與主要路網不相通，依「起訖點改接主要路網」處理
 
 #### Scenario: 同路段與路口相鄰
 - **WHEN** 兩點在同一路段或僅使用首尾部分路段
@@ -118,7 +118,7 @@ A* SHALL 支援以起訖點計算的矩形範圍限制搜尋，並在找不到�
 
 #### Scenario: 逐步放寬
 - **WHEN** 以 `padding_ratio=0.3`、`min_padding_km=2` 找不到任何路徑
-- **THEN** SHALL 依序改用 `0.6` 與 `6` 公里、再改為不限範圍重試，全部失敗才回傳 `no path found between origin and destination`
+- **THEN** SHALL 依序改用 `0.6` 與 `6` 公里、再改為不限範圍重試，全部失敗後依「起訖點改接主要路網」處理，仍無解才回傳 `no path found between origin and destination`
 
 ### Requirement: plan_optimal_route 參數
 `plan_optimal_route()` SHALL 接受 weight_provider 與 optional user_id，user_id 供日後個人化使用。
@@ -161,3 +161,34 @@ Kafka `route.request` payload SHALL 接受 optional `user_id`，未提供時視�
 - **WHEN** payload 含 `user_id="abc"`
 - **THEN** handler SHALL 把該值傳給 `plan_optimal_route(..., user_id="abc")`
 
+### Requirement: 起訖點改接主要路網
+原本的搜尋全部失敗時，系統 SHALL 檢查起訖點所在道路是否與主要路網相通，把不相通的一端改接到主要路網上最近的道路後再搜尋一次，並在結果說明。主要路網是規劃當下開放、且能依轉向規則互相到達的最大路段集合。
+
+#### Scenario: 終點在柵門內或禁行區內
+- **WHEN** 終點最近的道路無法從主要路網合法到達（例如機場管制區、徒步區時段）
+- **THEN** SHALL 把終點改接到最大配對距離內、主要路網上最近的道路，並回傳路線
+- **AND** `endpoint_adjustments` SHALL 含一筆 `{ endpoint: "destination", latitude, longitude, distance_m }`，座標為改接後的位置，距離從使用者指定的位置起算
+
+#### Scenario: 起點開不出去
+- **WHEN** 起點最近的道路無法合法到達主要路網
+- **THEN** SHALL 以相同方式改接起點，`endpoint` 為 `"origin"`；終點本來就相通時 SHALL NOT 移動
+
+#### Scenario: 附近有只能進不能出的道路
+- **WHEN** 離終點最近的相通道路只能開進去、不能合法回到主要路網
+- **THEN** 改接時 SHALL 略過該道路；但使用者直接指定該道路為終點時 SHALL 照常規劃、不改接
+
+#### Scenario: 原本就有路線
+- **WHEN** 原本的起訖點找得到合法路線，包括兩點在同一個封閉區內
+- **THEN** 結果 SHALL 與未加入本功能時相同，`endpoint_adjustments` SHALL 為 `[]`
+
+#### Scenario: 兩端都相通仍無解
+- **WHEN** 起訖點所在道路都與主要路網相通，或路網沒有任何分量超過開放路段的一半
+- **THEN** SHALL NOT 改接，維持回傳 `no path found between origin and destination`
+
+#### Scenario: 附近沒有主要路網的道路
+- **WHEN** 最大配對距離內沒有主要路網的道路
+- **THEN** SHALL 回傳 `no path found between origin and destination`
+
+#### Scenario: 開放時段改變
+- **WHEN** 分時禁行的道路在不同時間規劃
+- **THEN** 主要路網 SHALL 依該次規劃凍結的時間重新判斷，SHALL NOT 沿用其他時段的結果
