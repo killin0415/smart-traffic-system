@@ -78,6 +78,15 @@ export default function RouteSummary() {
         </div>
       )}
 
+      {currentRoute.endpointAdjustments?.map(({ endpoint, distanceM }) => (
+        <p
+          key={endpoint}
+          className="mb-3 rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200"
+        >
+          {`${endpoint === 'origin' ? '起點' : '終點'}無法直接開車到達，已改到最近可到達的道路（約 ${distanceM} 公尺外）。`}
+        </p>
+      ))}
+
       <dl className="grid grid-cols-2 gap-2 text-sm">
         <div>
           <dt className="text-xs text-slate-500 dark:text-slate-400">距離</dt>

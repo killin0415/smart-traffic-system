@@ -89,7 +89,8 @@ class TestRouteResponseSchema:
             speed_cameras=[{"latitude": 25.0, "longitude": 121.5, "speed_limit": 50}],
         )
         dumped = RouteResponse(routes=[item]).model_dump()
-        assert set(dumped.keys()) == {"routes", "error", "queue_baseline"}
+        assert dumped["endpoint_adjustments"] == []
+        assert set(dumped.keys()) == {"routes", "error", "queue_baseline", "endpoint_adjustments"}
         assert dumped["queue_baseline"] is None
         assert dumped["error"] is None
         route = dumped["routes"][0]

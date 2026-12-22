@@ -148,6 +148,7 @@ sequenceDiagram
     participant C as ChatAgent
     participant R as plan_route tool
     participant L as DeepSeek API
+    participant N as Nominatim
 
     U->>M: POST /api/v1/chat/message
     M->>K: chat.request with session_id/content/correlation_id
@@ -155,6 +156,9 @@ sequenceDiagram
     A->>C: agenerate(content, session_id)
     C->>L: chat completion
     alt model requests routing tool
+        L-->>C: plan_route(origin, destination) 地名
+        C->>N: 查詢兩個地名的座標
+        N-->>C: 座標（查不到就請使用者補充地名）
         C->>R: plan_route(origin_lat, origin_lng, dest_lat, dest_lng)
         R-->>C: route_payload
     end
@@ -228,7 +232,7 @@ flowchart TD
    - Tier 1：edge midpoint 附近 VD 的 inverse-distance weighted speed。
    - Tier 2：同 road_class 的 VD 平均速度。
    - Tier 3：OSM/default maxspeed 乘上校正比例，最後保底。
-4. 查詢時先將起終點 snap 到路網，再用 bounding box 限制 A* frontier；找不到路會用較寬 bbox retry 一次。
+4. 查詢時先將起終點 snap 到路網，再用 bounding box 限制 A* frontier；找不到路會放寬範圍再試。仍然無解時，檢查起訖點的道路是否與主要路網相通；不相通的那一端改接到 2 公里內最近的可到達道路，並回報改接距離（例如松山機場約 380 公尺）。
 5. top-K route 用 penalty-based rerun，讓替代路線不只是同一路徑的小變形。
 6. 中間節點若有 `has_signal`，A* 加上 signal stop penalty；目前程式預設 20 秒，可用 `SIGNAL_PENALTY_SECONDS` 覆寫。
 7. 轉向限制編進搜尋狀態：A* 除了節點，還記住剛走過的路段符合哪條規則的前半段，所以同一段路會依來向決定能不能進入。1,582 筆 OSM 限制中，1,327 筆精確套用、120 筆保守處理、22 筆不適用小客車、113 筆在圖中沒有可禁止的動作。
@@ -264,7 +268,7 @@ flowchart TD
 | 技術亮點 | OSM 建圖、A* top-K、VD dynamic weight、PostGIS enrichment、DeepSeek tool-calling |
 | Demo 畫面 | 地圖、候選路線、路線摘要、聊天結果、停車推薦 |
 | 實作驗證 | 單元測試涵蓋 frontend hooks/API behavior、main-service controllers/Kafka、multiagent routing/consumer/DB models |
-| 未來工作 | 聊天先查地址再規劃、CCTV 實拍驗證、尖峰車程校準、指定出發時間 |
+| 未來工作 | CCTV 實拍驗證、尖峰車程校準、指定出發時間 |
 
 ## 簡報大綱
 
@@ -273,10 +277,10 @@ flowchart TD
 3. 系統總覽：React frontend、Spring main-service、Kafka、Python multiagent、TimescaleDB/PostGIS。
 4. 資料管線：OSM 建圖、TDX VD、停車資料、Nominatim。
 5. 路線演算法：snap to graph、A*、bbox pruning、top-K、dynamic weight。
-6. AI Agent：DeepSeek 判斷意圖，必要時呼叫 `plan_route` tool。
+6. AI Agent：DeepSeek 判斷意圖，必要時呼叫 `plan_route` tool；地名由後端以 Nominatim 查座標。
 7. Demo：地圖路線、測速照相、停車推薦、聊天路線結果。
 8. 工程設計：Kafka correlation ID 解耦、Redis history、Docker Compose 一鍵啟動。
-9. 已知限制與未來工作：聊天座標由模型推估、CCTV 只有模擬素材、尖峰長路線低估、main-service 只能單一執行個體。
+9. 已知限制與未來工作：CCTV 只有模擬素材、尖峰長路線低估、main-service 只能單一執行個體。
 
 ## 3-5 分鐘講稿草稿
 
@@ -288,7 +292,7 @@ multiagent-service 是整個智慧邏輯的核心。啟動時，它會從 Timesc
 
 除了路線本身，我們也把路線結果做加值。系統會查詢沿途測速照相機，並用 PostGIS 找終點一公里內、剩餘車位足夠的停車場，讓輸出更接近實際導航需要的資訊。
 
-AI 的部分，ChatAgent 使用 DeepSeek 的 OpenAI-compatible API。當使用者在聊天中表達路線需求時，agent 可以呼叫 `plan_route` tool，最後回傳自然語言回覆與結構化 route payload。前端收到後可以直接把路線畫在地圖上。
+AI 的部分，ChatAgent 使用 DeepSeek 的 OpenAI-compatible API。當使用者在聊天中表達路線需求時，agent 可以呼叫 `plan_route` tool。模型只負責說出地名，座標由後端查詢，最後回傳自然語言回覆與結構化 route payload。前端收到後可以直接把路線畫在地圖上。
 
 資料初始化則由 Docker Compose 裡的 data-init container 負責。它優先還原版控的路網快照；來源或建圖程式有變時，才從 Geofabrik 的臺灣 OSM 檔重建，並把路網、轉向規則與 VD 配對在同一個交易中發布。後續 multiagent-service 會定期拉 TDX VD 與停車資料，寫入 TimescaleDB，並更新記憶體中的 edge weight。
 
@@ -300,7 +304,7 @@ AI 的部分，ChatAgent 使用 DeepSeek 的 OpenAI-compatible API。當使用�
 2. 部分舊 OpenSpec 或 reference 文字仍提到 Gemini、gRPC、Kaohsiung、data.taipei VD XML 或舊 TDX section mapping；目前 code 以 DeepSeek、Kafka、Taipei、TDX Live VD JSON 為準。
 3. `openspec/changes/tune-eta-signal-density` 已暫緩，它描述的 40 秒號誌停等與路口密度倍率沒有實作，不能寫成成果。
 4. CCTV 的畫面與數字都來自模擬素材（重複影格、假設的號誌時間、測試用模型），展示時要標明，不提出 MAE、F1 或準確度。
-5. 聊天的地名座標由模型推估，展示前先試過要用的句子。「我要從台北車站到忠孝復興」可用；「西門町到松山機場」會查無路線。
+5. 聊天的地名座標取 Nominatim 的第一筆結果，展示前先試過要用的句子。「我要從台北車站到忠孝復興」與「西門町到松山機場」都可用；後者會提示終點改到約 380 公尺外的道路，起點在行人徒步時段也會改接。
 
 ## 可核對的主要檔案
 

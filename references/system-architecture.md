@@ -91,6 +91,7 @@ flowchart LR
     multi -->|"REDIS_URL"| redis
 
     chat -->|"chat completions<br/>tool calls"| deepseek
+    chat -->|"place names"| geocode
     chat -->|"plan_route tool"| routing
     geocode -->|"search requests"| nominatim
     refresh -->|"VD live polling"| tdx
@@ -164,7 +165,8 @@ flowchart LR
    correlation ID pattern.
 3. `multiagent-service` forwards the message to `ChatAgent`.
 4. `ChatAgent` calls DeepSeek when `DEEPSEEK_API_KEY` is available. If the model
-   chooses the `plan_route` tool, the agent invokes the same routing engine.
+   chooses the `plan_route` tool, it names the two places; the agent geocodes
+   them with Nominatim and invokes the same routing engine.
 5. `chat.response` includes a natural-language `reply`, `suggested_actions`,
    and optional `route_payload`. `main-service` maps `route_payload` to
    `routeResult` for the frontend.

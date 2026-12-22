@@ -62,3 +62,22 @@ it.each([0, undefined])('omits the label when queueDelayMin=%s', (delay) => {
   render(<RouteSummary />)
   expect(screen.queryByText(/含路口回堵/)).toBeNull()
 })
+
+it('says which end was moved to a road that can be reached, and how far', () => {
+  useAppStore.getState().setCurrentRoute({
+    routes: [route()],
+    endpointAdjustments: [
+      { endpoint: 'origin', latitude: 25.04, longitude: 121.5, distanceM: 103 },
+      { endpoint: 'destination', latitude: 25.06, longitude: 121.55, distanceM: 378 },
+    ],
+  })
+  render(<RouteSummary />)
+  expect(screen.getByText('起點無法直接開車到達，已改到最近可到達的道路（約 103 公尺外）。')).toBeInTheDocument()
+  expect(screen.getByText('終點無法直接開車到達，已改到最近可到達的道路（約 378 公尺外）。')).toBeInTheDocument()
+})
+
+it.each([undefined, []])('shows no moved-endpoint note for endpointAdjustments=%s', (endpointAdjustments) => {
+  useAppStore.getState().setCurrentRoute({ routes: [route()], endpointAdjustments })
+  render(<RouteSummary />)
+  expect(screen.queryByText(/無法直接開車到達/)).toBeNull()
+})

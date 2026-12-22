@@ -144,3 +144,19 @@ async def test_geocode_limit_floor(monkeypatch):
     _patch_httpx(monkeypatch, handler)
     await geocoding.geocode_location("台北車站", limit=0)
     assert captured["limit"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_geocode_viewbox_filters_results_only_when_given(monkeypatch):
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json=[])
+
+    _patch_httpx(monkeypatch, handler)
+    await geocoding.geocode_location("西門町", viewbox="121.45,24.96,121.67,25.21")
+    await geocoding.geocode_location("西門町")
+    assert seen[0]["viewbox"] == "121.45,24.96,121.67,25.21" and seen[0]["bounded"] == "1"
+    assert seen[0]["q"] == "西門町"
+    assert "viewbox" not in seen[1] and "bounded" not in seen[1]

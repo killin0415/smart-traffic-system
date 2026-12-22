@@ -82,10 +82,19 @@ export interface RouteItem {
   parkingStatus?: 'ok' | 'none_nearby' | 'unavailable' | null
 }
 
+/** An end that could not be driven to, and the nearest road that could. */
+export interface EndpointAdjustment {
+  endpoint: 'origin' | 'destination'
+  latitude: number
+  longitude: number
+  distanceM: number
+}
+
 export interface RouteResponse {
   correlationId?: string | null
   routes: RouteItem[]
   queueBaseline?: QueueBaseline | null
+  endpointAdjustments?: EndpointAdjustment[]
   error?: string | null
 }
 

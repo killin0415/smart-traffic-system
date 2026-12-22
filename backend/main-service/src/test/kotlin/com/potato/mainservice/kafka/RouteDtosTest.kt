@@ -43,6 +43,23 @@ class RouteDtosTest {
         assertTrue(oldComparison.queueBaseline!!.queueCameras.isEmpty())
     }
 
+    @Test
+    fun `moved endpoints reach the client in camelCase and default to none`() {
+        val json = """{"routes":[],"endpoint_adjustments":[
+            {"endpoint":"destination","latitude":25.063552,"longitude":121.5530219,"distance_m":378}]}"""
+
+        val response: RouteResponse = mapper.readValue(json)
+
+        val tree = mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(response)
+        val moved = tree["endpointAdjustments"].single()
+        assertEquals("destination", moved["endpoint"].asText())
+        assertEquals(25.063552, moved["latitude"].asDouble())
+        assertEquals(121.5530219, moved["longitude"].asDouble())
+        assertEquals(378, moved["distanceM"].asInt())
+        assertFalse(tree.has("endpoint_adjustments"))
+        assertTrue(mapper.readValue<RouteResponse>("""{"routes":[]}""").endpointAdjustments.isEmpty())
+    }
+
     private val camera = """
         {
           "camera_id":"T000262","name":"測試路口","latitude":25.04155,"longitude":121.54385,

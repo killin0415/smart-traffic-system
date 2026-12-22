@@ -269,7 +269,7 @@ async def test_plan_optimal_route_response_shape_success():
             k=3,
         )
 
-    assert set(out.keys()) == {"routes", "error", "queue_baseline"}
+    assert set(out.keys()) == {"routes", "error", "queue_baseline", "endpoint_adjustments"}
     assert out["queue_baseline"] is None
     assert out["error"] is None
     assert len(out["routes"]) >= 1

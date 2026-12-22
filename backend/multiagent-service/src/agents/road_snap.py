@@ -9,7 +9,12 @@ from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
+import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import breadth_first_order, connected_components
+
 from src.agents.routing import GraphNode, haversine_km
+from src.road_rules.policy import TurnIndex
 
 if TYPE_CHECKING:
     from src.agents.queue_overlay import QueueSnapshot
@@ -57,6 +62,47 @@ def locate(point: Point, shape: Shape) -> tuple[float, Offset]:
     return best, Offset(projection, segment, position / walked)
 
 
+@dataclass(frozen=True, slots=True)
+class MainNetwork:
+    """The largest set of open roads that can all legally reach one another."""
+
+    roads: frozenset[int]
+    leaves: frozenset[int]  # these, plus roads from which they can be reached
+    enters: frozenset[int]  # these, plus roads that can be reached from them
+
+
+def main_network(graph: RoadGraph) -> MainNetwork | None:
+    """None unless one component holds most open roads.
+
+    Vertices are directed roads and arcs are legal consecutive pairs, because a
+    gate or a ban separates two roads that share a node. Longer bans are left
+    to A*, which checks every route anyway.
+    """
+    turns = graph.turns or TurnIndex()
+    roads = [eid for eid in graph.edges if eid not in turns.closed]
+    index = {eid: i for i, eid in enumerate(roads)}
+    rows, cols = [], []
+    for eid, i in index.items():
+        state = turns.advance(0, eid)
+        for _, following, _ in graph.adjacency[graph.edges[eid].target_node_id]:
+            if turns.advance(state, following) is not None:
+                rows.append(i)
+                cols.append(index[following])
+    arcs = csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(len(roads), len(roads)))
+    _, labels = connected_components(arcs, directed=True, connection="strong")
+    sizes = np.bincount(labels)
+    if not sizes.size or 2 * sizes.max() <= len(roads):
+        return None
+    inside = int(np.argmax(labels == sizes.argmax()))
+
+    def spread(matrix: csr_matrix) -> frozenset[int]:
+        found = breadth_first_order(matrix, inside, directed=True, return_predecessors=False)
+        return frozenset(roads[i] for i in found)
+
+    leaves, enters = spread(arcs.T.tocsr()), spread(arcs)
+    return MainNetwork(leaves & enters, leaves, enters)
+
+
 def _cells(lo: float, hi: float) -> range:
     return range(math.floor(lo / _CELL), math.floor(hi / _CELL) + 1)
 
@@ -65,6 +111,7 @@ class RoadIndex:
     """Immutable after load. Coincident overpasses never become neighbours."""
 
     def __init__(self, graph: RoadGraph, shapes: dict[int, Shape]):
+        self._main: tuple[TurnIndex | None, MainNetwork | None] | None = None
         self.shapes: dict[int, Shape] = {}
         self.cells: dict[tuple[int, int], list[int]] = defaultdict(list)
         for eid, edge in graph.edges.items():
@@ -81,7 +128,39 @@ class RoadIndex:
             for cell in covered:
                 self.cells[cell].append(eid)
 
-    def nearest(self, graph: RoadGraph, point: Point, limit_km: float) -> Snap | None:
+    def reconnect(
+        self, graph: RoadGraph, points: tuple[Point, Point], pins: tuple[Snap, Snap], limit_km: float,
+    ) -> tuple[Snap, Snap] | None:
+        """Move an end that is cut off to the nearest road of the main network.
+
+        For trips with no legal route only. An end that already connects in the
+        direction of travel stays put, so None means that the lack of a route
+        has another cause.
+        """
+        # A policy minute has one TurnIndex, shared by every request in it.
+        if self._main is None or self._main[0] is not graph.turns:
+            self._main = graph.turns, main_network(graph)
+        main = self._main[1]
+        if main is None:
+            return None
+        moved = []
+        for point, pin, connected, beside in (
+            (points[0], pins[0], main.leaves, graph.adjacency),
+            (points[1], pins[1], main.enters, graph.reverse_adjacency),
+        ):
+            here = pin.offsets if pin.node is None else (eid for _, eid, _ in beside[pin.node])
+            if any(eid in connected for eid in here):
+                moved.append(pin)
+            elif (found := self.nearest(graph, point, limit_km, main.roads)) is not None:
+                moved.append(found)
+            else:
+                return None
+        return None if moved == list(pins) else (moved[0], moved[1])
+
+    def nearest(
+        self, graph: RoadGraph, point: Point, limit_km: float, among: frozenset[int] | None = None,
+    ) -> Snap | None:
+        """`among` limits the choice of road; None allows every open road."""
         lat, lon = point
         closed = graph.turns.closed if graph.turns is not None else ()
         best = math.inf, math.inf
@@ -94,7 +173,7 @@ class RoadIndex:
             for y in _cells(lat - dy, lat + dy):
                 for x in _cells(lon - dx, lon + dx):
                     for eid in self.cells.get((y, x), ()):
-                        if eid in seen or eid in closed:
+                        if eid in seen or eid in closed or (among is not None and eid not in among):
                             continue
                         seen.add(eid)
                         distance, offset = locate(point, self.shapes[eid])

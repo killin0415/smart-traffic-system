@@ -477,7 +477,7 @@ async def test_plan_optimal_route_e2e_returns_routes_with_required_fields(
         )
 
     # Top-level shape.
-    assert set(out.keys()) == {"routes", "error", "queue_baseline"}, out
+    assert set(out.keys()) == {"routes", "error", "queue_baseline", "endpoint_adjustments"}, out
     assert out["queue_baseline"] is None
     assert out["error"] is None, out["error"]
 
@@ -536,7 +536,7 @@ async def test_plan_optimal_route_e2e_unreachable_origin_returns_empty_routes(
             k=3,
         )
 
-    assert set(out.keys()) == {"routes", "error", "queue_baseline"}
+    assert set(out.keys()) == {"routes", "error", "queue_baseline", "endpoint_adjustments"}
     assert out["queue_baseline"] is None
     # Sensible empty payload: either no routes at all (the contract this
     # test cares about) OR an error string populated.

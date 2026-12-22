@@ -222,3 +222,98 @@ async def test_top_k_penalises_the_real_road_not_just_a_direct_fragment(session)
     # the very same street, including one past the destination and back.
     assert [r["edges"] for r in result["routes"]] == [[10]]
     assert result["routes"][0]["time_breakdown"]["driving_seconds"] == 90
+
+
+# Two-way streets 1-2-3 and 2-4-3 form the main network. A gate at node 3 cuts off
+# 3-5-6, a gate at node 1 cuts off 1-7: all share nodes, none may be crossed.
+EAST_IN, EAST_OUT, WEST_GATE = [(20, 50), (40, 50)], [(51, 21), (51, 41)], [(11, 70), (71, 10)]
+GATES = EAST_IN + EAST_OUT + WEST_GATE
+EAST, EAST_2, WEST = (25, 121.5035), (25, 121.5038), (25, 121.4965)
+
+
+def gated(gates=GATES, closed=()):
+    g = network(
+        {1: A, 2: B, 3: C, 4: (25.001, 121.5), 5: (25, 121.504), 6: (25, 121.506), 7: (25, 121.496)},
+        {10: (1, 2, 40), 11: (2, 1, 40), 20: (2, 3, 60), 21: (3, 2, 60), 30: (2, 4, 50), 31: (4, 2, 50),
+         40: (4, 3, 50), 41: (3, 4, 50), 50: (3, 5, 30), 51: (5, 3, 30), 60: (5, 6, 30), 61: (6, 5, 30),
+         70: (1, 7, 30), 71: (7, 1, 30)},
+    )
+    g.turns = TurnIndex(gates, closed)
+    g.index_roads({})
+    return g
+
+
+@pytest.mark.asyncio
+async def test_a_destination_behind_a_gate_moves_to_the_nearest_road_that_can_be_reached(session):
+    result = await plan(session, gated(), P, EAST)
+    assert result["error"] is None
+    assert result["routes"][0]["edges"] == [10, 20]
+    assert result["routes"][0]["polyline"][-1] == list(C)
+    assert result["endpoint_adjustments"] == [
+        {"endpoint": "destination", "latitude": C[0], "longitude": C[1], "distance_m": 151},
+    ]
+    # Parking is still looked up around the place the user asked for.
+    assert routing._parking_for_destination.await_args.args[1:] == EAST
+
+
+@pytest.mark.asyncio
+async def test_only_the_cut_off_end_moves(session):
+    result = await plan(session, gated(), EAST, P)
+    assert result["routes"][0]["edges"] == [21, 11]
+    assert [a["endpoint"] for a in result["endpoint_adjustments"]] == ["origin"]
+    assert result["routes"][0]["polyline"][-1] == list(P)
+
+    both = await plan(session, gated(), WEST, EAST)
+    assert both["routes"][0]["edges"] == [10, 20]
+    assert [a["endpoint"] for a in both["endpoint_adjustments"]] == ["origin", "destination"]
+
+
+@pytest.mark.asyncio
+async def test_a_one_way_exit_may_start_but_not_finish_a_trip(session):
+    exit_only = EAST_IN + WEST_GATE
+    leave = await plan(session, gated(exit_only), EAST, P)
+    assert leave["routes"][0]["edges"][-2:] == [21, 11] and leave["endpoint_adjustments"] == []
+    enter = await plan(session, gated(exit_only), P, EAST)
+    assert [a["endpoint"] for a in enter["endpoint_adjustments"]] == ["destination"]
+
+
+@pytest.mark.asyncio
+async def test_an_end_is_never_moved_onto_a_road_that_cannot_be_left_again(session):
+    # 3-5 can be entered but not left, so it is nearer to the end but no use.
+    g = gated([*EAST_OUT, (50, 60), (61, 51), *WEST_GATE])
+    result = await plan(session, g, P, (25, 121.505))
+    assert result["routes"][0]["edges"] == [10, 20]
+    assert result["endpoint_adjustments"][0]["longitude"] == C[1]
+    # Asking for that road itself is fine: it can be driven to.
+    asked = await plan(session, g, P, EAST)
+    assert asked["routes"][0]["edges"] == [10, 20, 50] and asked["endpoint_adjustments"] == []
+
+
+@pytest.mark.asyncio
+async def test_trips_that_already_work_are_left_alone(session):
+    inside = await plan(session, gated(), EAST, EAST_2)
+    assert inside["routes"][0]["edges"] == [50] and inside["endpoint_adjustments"] == []
+    ordinary = await plan(session, gated(), P, Q)
+    assert ordinary["routes"][0]["edges"] == [10, 20] and ordinary["endpoint_adjustments"] == []
+
+
+@pytest.mark.asyncio
+async def test_no_move_without_a_main_network_or_a_connected_road_nearby(session, monkeypatch):
+    backwards = await plan(session, street(), (25, 121.4995), P)
+    assert "no path" in backwards["error"] and backwards["endpoint_adjustments"] == []
+    monkeypatch.setattr(routing, "MAX_SNAP_DISTANCE_KM", 0.1)
+    far = await plan(session, gated(), P, EAST)
+    assert "no path" in far["error"] and far["endpoint_adjustments"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_main_network_follows_the_roads_open_at_planning_time(session):
+    g = gated(WEST_GATE)
+    end = (25, 121.505)
+    opened, g.turns = g.turns, TurnIndex(WEST_GATE, closed=[50, 51])
+    shut = await plan(session, g, P, end)
+    assert shut["routes"][0]["edges"] == [10, 20]
+    assert [a["endpoint"] for a in shut["endpoint_adjustments"]] == ["destination"]
+    g.turns = opened
+    direct = await plan(session, g, P, end)
+    assert direct["routes"][0]["edges"] == [10, 20, 50, 60] and direct["endpoint_adjustments"] == []
