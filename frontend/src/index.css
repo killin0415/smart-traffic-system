@@ -4,19 +4,157 @@
 @tailwind components;
 @tailwind utilities;
 
-html,
-body,
-#root {
-  height: 100%;
-  margin: 0;
+:root {
+  --surface: #ffffff;
+  --surface-2: #f1f4f6;
+  --ink: #17232d;
+  --muted: #52616c;
+  --line: #d3dbe1;
+  --field: #7b8a95;
+  --tint: #eaf1fa;
+  --sign: #12509e;
+  --link: #12509e;
+  --ok: #1b7248;
+  --warn: #8f5600;
+  --bad: #b3261e;
+  --map: #e9edf0;
+  --alternative: #7f93a4;
+  --tag: #ffffff;
+  --tag-ink: #17232d;
+  --shadow: 0 1px 2px rgb(23 35 45 / 0.14), 0 6px 20px rgb(23 35 45 / 0.14);
+  /* OpenStreetMap's own tiles, muted so routes and signs stand out. */
+  --tiles: grayscale(0.85) contrast(0.9);
+  --tiles-opacity: 0.4;
 }
 
-body {
-  @apply bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100;
-  font-family:
-    system-ui,
-    -apple-system,
-    'Segoe UI',
-    Roboto,
-    sans-serif;
+.dark {
+  color-scheme: dark;
+  --surface: #1b242b;
+  --surface-2: #26323b;
+  --ink: #e8eef2;
+  --muted: #a5b4bf;
+  --line: #36444f;
+  --field: #6f8290;
+  --tint: #26323b;
+  --sign: #1b5fb4;
+  --link: #8fbdf3;
+  --ok: #6fcf9c;
+  --warn: #f0b34d;
+  --bad: #ff9d94;
+  --map: #151c22;
+  --alternative: #7d93a5;
+  --tag: #1b242b;
+  --tag-ink: #ffffff;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 6px 20px rgb(0 0 0 / 0.4);
+  --tiles: invert(1) grayscale(1) contrast(0.9);
+  --tiles-opacity: 0.35;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    @apply bg-map font-sans text-sm leading-normal text-ink;
+  }
+
+  :focus-visible {
+    outline: 3px solid #f2b233;
+    outline-offset: 2px;
+  }
+
+  button:active {
+    filter: brightness(0.93);
+  }
+
+  input::placeholder {
+    @apply text-muted opacity-100;
+  }
+}
+
+/* Leaflet draws these itself, so they cannot take utility classes. */
+.leaflet-container {
+  background: var(--map);
+  font: inherit;
+}
+
+.leaflet-tile-pane {
+  filter: var(--tiles);
+  opacity: var(--tiles-opacity);
+}
+
+.stm-picking .leaflet-grab {
+  cursor: pointer;
+}
+
+.leaflet-touch .leaflet-control-zoom.leaflet-bar {
+  @apply overflow-hidden rounded-[10px] border-0 bg-surface shadow-panel;
+  margin: 0 20px 12px 0;
+}
+
+.leaflet-touch .leaflet-control-zoom.leaflet-bar a {
+  @apply h-12 w-12 border-line bg-transparent font-sans text-[22px] font-normal leading-[47px] text-ink;
+  text-indent: 0;
+}
+
+.leaflet-touch .leaflet-control-zoom.leaflet-bar a:hover {
+  @apply bg-surface-2;
+}
+
+.leaflet-touch .leaflet-control-zoom.leaflet-bar a.leaflet-disabled {
+  @apply text-muted opacity-50;
+}
+
+/* Keep the zoom buttons clear of the camera panel (344px wide, 20px inset). */
+.stm-camera-open .leaflet-touch .leaflet-control-zoom.leaflet-bar,
+.stm-camera-open .leaflet-touch.leaflet-container .leaflet-control-zoom.leaflet-bar {
+  margin-right: 384px;
+}
+
+.leaflet-container .leaflet-control-attribution {
+  @apply bg-transparent p-0 text-xs leading-[18px] text-muted;
+  margin: 0 8px 6px 0;
+}
+
+.leaflet-control-attribution a {
+  color: inherit;
+}
+
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  @apply bg-surface text-ink shadow-panel;
+}
+
+.leaflet-popup-content-wrapper {
+  @apply rounded-xl;
+}
+
+.leaflet-container a.leaflet-popup-close-button {
+  @apply text-muted;
+}
+
+/* A time tag is centred on its point, so the focus ring goes on the tag. */
+.stm-tag:focus-visible {
+  outline: none;
+}
+
+.stm-tag:focus-visible > span > span {
+  outline: 3px solid #f2b233;
+  outline-offset: 2px;
+}
+
+@media (max-width: 767.98px) {
+  .leaflet-touch .leaflet-control-zoom.leaflet-bar {
+    display: none;
+  }
+
+  /* The sheet's rounded top overlaps the map by 16px. */
+  .leaflet-container .leaflet-control-attribution {
+    font-size: 11px;
+    margin-bottom: 22px;
+  }
 }

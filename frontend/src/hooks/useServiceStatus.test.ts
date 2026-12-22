@@ -1,38 +1,41 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import ServiceStatusBanner from './ServiceStatusBanner'
 import { useAppStore } from '../store'
+import { useServiceStatus } from './useServiceStatus'
 
 const json = (status: number) =>
   new Response('{}', { status, headers: { 'Content-Type': 'application/json' } })
 
 const flush = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms))
+const ready = () => useAppStore.getState().serviceReady
 
-describe('<ServiceStatusBanner />', () => {
+describe('useServiceStatus', () => {
   const fetchMock = vi.fn()
 
   beforeEach(() => {
     vi.useFakeTimers()
     vi.stubGlobal('fetch', fetchMock)
-    useAppStore.setState({ serviceReady: null })
+    useAppStore.setState({ serviceReady: null, errorToast: null })
   })
 
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
     fetchMock.mockReset()
+    useAppStore.setState({ serviceReady: null })
   })
 
-  it('shows while the backend is starting, then hides and stops polling', async () => {
+  it('polls while the backend is starting, then stops', async () => {
     fetchMock.mockResolvedValueOnce(json(503)).mockResolvedValue(json(200))
-    render(<ServiceStatusBanner />)
-    expect(screen.queryByRole('status')).toBeNull() // not checked yet
+    renderHook(() => useServiceStatus())
+    expect(ready()).toBeNull() // not checked yet
 
     await flush()
-    expect(screen.getByRole('status')).toHaveTextContent('後端服務初始化中')
+    expect(ready()).toBe(false)
+    expect(useAppStore.getState().errorToast).toBeNull()
 
     await flush(3000)
-    expect(screen.queryByRole('status')).toBeNull()
+    expect(ready()).toBe(true)
 
     await flush(30000)
     expect(fetchMock).toHaveBeenCalledTimes(2)
@@ -41,9 +44,9 @@ describe('<ServiceStatusBanner />', () => {
 
   it('treats an unreachable backend as not ready and stops polling on unmount', async () => {
     fetchMock.mockRejectedValue(new TypeError('network'))
-    const { unmount } = render(<ServiceStatusBanner />)
+    const { unmount } = renderHook(() => useServiceStatus())
     await flush()
-    expect(screen.getByRole('status')).toBeInTheDocument()
+    expect(ready()).toBe(false)
 
     unmount()
     await flush(30000)

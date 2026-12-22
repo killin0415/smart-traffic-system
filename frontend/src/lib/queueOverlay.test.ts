@@ -1,11 +1,11 @@
 import { expect, it } from 'vitest'
 import { baseline, camera, route } from '../test/queueFixtures'
-import { cameraStatus, queueOverlay, queueStatus, sameApproach } from './queueOverlay'
+import { cameraHeadline, cameraStatus, queueOverlay, queueStatus, sameApproach } from './queueOverlay'
 
 it('uses signal colors and grey for untrusted observations', () => {
-  expect(queueStatus.clear.color).toBe('#15803d')
-  expect(queueStatus.queued.color).toBe('#eab308')
-  expect(queueStatus.congested.color).toBe('#dc2626')
+  expect(queueStatus.clear.color).toBe('#1b7248')
+  expect(queueStatus.queued.color).toBe('#ffc22e')
+  expect(queueStatus.congested.color).toBe('#d0342b')
   expect(queueStatus.offline.color).toBe('#64748b')
   expect(queueStatus.stale.color).toBe(queueStatus.offline.color)
 })
@@ -14,13 +14,30 @@ it('colors by traffic level independently of clearance and only draws the winnin
   const light = camera({ cameraId: 'L', state: 'clear', trafficLevel: 'light', penaltyMin: 0 })
   const moderate = camera({ cameraId: 'M', state: 'clear', trafficLevel: 'moderate', penaltyMin: 0 })
   const heavy = camera({ cameraId: 'H', state: 'clear', trafficLevel: 'heavy', penaltyMin: 2 })
-  expect(cameraStatus(light)).toEqual({ color: '#15803d', label: '車流稀少' })
-  expect(cameraStatus(moderate)).toEqual({ color: '#d97706', label: '車流普通' })
-  expect(cameraStatus(heavy)).toEqual({ color: '#dc2626', label: '車流繁重' })
+  expect(cameraStatus(light)).toEqual({ color: '#1b7248', label: '車流稀少', tone: 'ok' })
+  expect(cameraStatus(moderate)).toEqual({ color: '#ffc22e', label: '車流普通', tone: 'warn' })
+  expect(cameraStatus(heavy)).toEqual({ color: '#d0342b', label: '車流繁重', tone: 'bad' })
   expect(cameraStatus({ ...heavy, state: 'stale' })).toEqual(queueStatus.stale)
   const overlay = queueOverlay({ routes: [route({ queueCameras: [light, moderate, heavy] })] }, 0)
   expect(overlay.cameras).toEqual([light, moderate, heavy])
   expect(overlay.delayed).toEqual([heavy])
+})
+
+it('headlines an uncleared queue over the traffic volume, but not a cleared one', () => {
+  expect(cameraHeadline(camera({ trafficLevel: 'heavy' }))).toBe('連續回堵')
+  expect(cameraHeadline(camera({ state: 'queued', trafficLevel: 'heavy' }))).toBe('一個週期未消散')
+  expect(cameraHeadline(camera({ state: 'clear', trafficLevel: 'heavy' }))).toBe('車流繁重')
+  expect(cameraHeadline(camera({ state: 'clear' }))).toBe('通行正常')
+})
+
+it('points at the listed alternative that is the original route instead of repeating it', () => {
+  const routes = [route(), route({ edges: [11, 12] })]
+  const listed = queueOverlay({ routes, queueBaseline: baseline() }, 0)
+  expect(listed).toMatchObject({ originalIndex: 1, baselineShape: [] })
+  const unlisted = queueOverlay({ routes: [route()], queueBaseline: baseline() }, 0)
+  expect(unlisted).toMatchObject({ originalIndex: -1, baselineShape: baseline().polyline })
+  const kept = queueOverlay({ routes, queueBaseline: baseline({ rerouted: false }) }, 0)
+  expect(kept).toMatchObject({ originalIndex: -1, baselineShape: [] })
 })
 
 it('prefers selected-route evidence by ID and filters delayed paths, not markers', () => {

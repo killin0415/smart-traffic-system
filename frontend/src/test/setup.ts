@@ -6,8 +6,8 @@ afterEach(() => {
   cleanup()
 })
 
-// matchMedia is referenced by the store's initialTheme().
-if (!('matchMedia' in window)) {
+// matchMedia is read by the store's initialTheme() and lib/viewport.ts.
+if (typeof window.matchMedia !== 'function') {
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
     value: vi.fn().mockImplementation((query: string) => ({
@@ -20,6 +20,17 @@ if (!('matchMedia' in window)) {
       removeListener: vi.fn(),
       dispatchEvent: vi.fn(),
     })),
+  })
+}
+
+// jsdom has no layout, so nothing ever resizes.
+if (!('ResizeObserver' in window)) {
+  Object.defineProperty(window, 'ResizeObserver', {
+    value: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
   })
 }
 
