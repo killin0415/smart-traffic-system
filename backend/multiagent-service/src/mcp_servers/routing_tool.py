@@ -113,11 +113,21 @@ class RouteItem(BaseModel):
     )
 
 
+class EndpointAdjustment(BaseModel):
+    """An end that could not be driven to, and the road used instead."""
+
+    endpoint: Literal["origin", "destination"]
+    latitude: float
+    longitude: float
+    distance_m: int = Field(description="Straight-line distance from the requested point")
+
+
 class RouteResponse(BaseModel):
     """Output of the `plan_route` MCP tool."""
 
     routes: list[RouteItem] = Field(default_factory=list)
     queue_baseline: QueueBaseline | None = None
+    endpoint_adjustments: list[EndpointAdjustment] = Field(default_factory=list)
     error: str | None = Field(default=None, description="Populated when no routes could be returned")
 
 

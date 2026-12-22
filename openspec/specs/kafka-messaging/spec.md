@@ -191,3 +191,14 @@ cctv-service SHALL 以 `camera_id` 為 Kafka message key，value 為含以下 **
 - **WHEN** `queue.event` 的 Kafka record timestamp 已超過請求 TTL，但 `observed_at` 仍有效且晚於同鏡頭已處理的事件
 - **THEN** dispatcher SHALL 交給 handler，傳入 `deadline=None`，由事件時間決定新舊，SHALL NOT 發送對應 response
 
+### Requirement: 路線回應附帶起訖點改接資訊
+`route.response` 與 `chat.response.route_payload` 的頂層 SHALL 可包含 `endpoint_adjustments`，列出被改接的端點。
+
+#### Scenario: 有端點被改接
+- **WHEN** 規劃時改接了起點或終點
+- **THEN** `endpoint_adjustments` SHALL 為陣列，每個元素為 `{ endpoint: "origin" | "destination", latitude: float, longitude: float, distance_m: int }`
+
+#### Scenario: 沒有改接或舊版訊息
+- **WHEN** 沒有端點被改接
+- **THEN** 新版 multiagent-service SHALL 輸出 `[]`
+- **AND** 欄位缺少時消費端 SHALL 視為空陣列

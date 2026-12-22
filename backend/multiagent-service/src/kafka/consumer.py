@@ -307,6 +307,7 @@ def handle_route_request(key: str, data: dict):
                 "error": f"invalid payload: {e}",
                 "routes": [],
                 "queue_baseline": None,
+                "endpoint_adjustments": [],
             },
         )
         return
@@ -338,6 +339,7 @@ def handle_route_request(key: str, data: dict):
                 "error": "service not ready: graph/runtime uninitialised",
                 "routes": [],
                 "queue_baseline": None,
+                "endpoint_adjustments": [],
             },
         )
         return
@@ -376,6 +378,7 @@ def handle_route_request(key: str, data: dict):
                 "error": f"routing failed: {reason}",
                 "routes": [],
                 "queue_baseline": None,
+                "endpoint_adjustments": [],
             },
         )
         return

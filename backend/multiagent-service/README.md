@@ -39,7 +39,7 @@ The service exposes:
 1. User publishes a chat message to `chat.request` (Kafka).
 2. `handle_chat_request` forwards it to `ChatAgent.agenerate(content)`.
 3. `ChatAgent` calls DeepSeek (OpenAI-compatible API) with the `plan_route` tool registered.
-4. If DeepSeek decides the user expressed a routing intent it calls `plan_route(origin_lat, origin_lng, dest_lat, dest_lng, top_k)`. The result is captured, fed back as a `tool` message, and the model is called again for a final natural-language summary (capped at `DEEPSEEK_MAX_TOOL_LOOPS` rounds).
+4. If DeepSeek decides the user expressed a routing intent it calls `plan_route(origin, destination, top_k)` with place names or addresses. `ChatAgent` looks both up on Nominatim within `BBOX`, so the model never supplies coordinates of its own; a place that cannot be found ends the call and the user is asked for a fuller name. Coordinates typed by the user are passed through. The result is captured, fed back as a `tool` message, and the model is called again for a final natural-language summary (capped at `DEEPSEEK_MAX_TOOL_LOOPS` rounds).
 5. The handler publishes to `chat.response`:
    - `reply` — DeepSeek's natural-language answer
    - `suggested_actions` — static UI prompts

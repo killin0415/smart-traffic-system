@@ -901,6 +901,7 @@ async def plan_optimal_route(
     from src.agents.queue_overlay import EMPTY_SNAPSHOT
     from src.agents.road_snap import passes_camera, project_trip
     from src.mcp_servers.routing_tool import (
+        EndpointAdjustment,
         QueueBaseline,
         RouteItem,
         RouteResponse,
@@ -925,9 +926,12 @@ async def plan_optimal_route(
     graph = graph.frozen()
     take_snapshot = getattr(weight_provider, "snapshot", None)
     snapshot = take_snapshot() if callable(take_snapshot) else EMPTY_SNAPSHOT
+    points = (origin_lat, origin_lng), (dest_lat, dest_lng)
+    adjustments: list[EndpointAdjustment] = []
     if graph.roads is not None:
+        whole = graph, snapshot
         pins = []
-        for label, point in (("origin", (origin_lat, origin_lng)), ("destination", (dest_lat, dest_lng))):
+        for label, point in zip(("origin", "destination"), points, strict=True):
             snap = graph.roads.nearest(graph, point, MAX_SNAP_DISTANCE_KM)
             if snap is None:
                 return RouteResponse(
@@ -971,22 +975,21 @@ async def plan_optimal_route(
                     graph, near, reach_min, direction=direction, coord=(lat, lng),
                 ))
         start_id, end_id = endpoints
-    raw_routes: list[tuple[list[int], list[int], float]] = []
-    for padding_ratio, min_padding_km in (
-        (DEFAULT_PADDING_RATIO, DEFAULT_MIN_PADDING_KM),
-        (RETRY_PADDING_RATIO, RETRY_MIN_PADDING_KM),
-        (None, None),  # unbounded: whole graph
-    ):
-        bbox = (
-            None if padding_ratio is None
-            else compute_search_bbox(
-                origin_lat, origin_lng, dest_lat, dest_lng,
-                padding_ratio=padding_ratio, min_padding_km=min_padding_km,
-            )
-        )
-        raw_routes = find_top_k_routes(graph, start_id, end_id, k=k, search_box=bbox)
-        if raw_routes:
-            break
+    raw_routes, bbox = _search_widening(graph, start_id, end_id, *points, k)
+    if not raw_routes and graph.roads is not None:
+        # The nearest road may be behind a gate or inside a pedestrian zone.
+        moved = graph.roads.reconnect(whole[0], points, tuple(pins), MAX_SNAP_DISTANCE_KM)
+        if moved is not None:
+            graph, snapshot, start_id, end_id = project_trip(*whole, *moved)
+            raw_routes, bbox = _search_widening(graph, start_id, end_id, moved[0].point, moved[1].point, k)
+            adjustments = [
+                EndpointAdjustment(
+                    endpoint=label, latitude=new.point[0], longitude=new.point[1],
+                    distance_m=round(haversine_km(*point, *new.point) * 1000),
+                )
+                for label, point, old, new in zip(("origin", "destination"), points, pins, moved, strict=True)
+                if new is not old
+            ]
 
     if not raw_routes:
         return RouteResponse(
@@ -1096,7 +1099,27 @@ async def plan_optimal_route(
                 graph, snapshot, original.edges, geometries, delayed_only=True,
             ),
         )
-    return RouteResponse(routes=routes_out, queue_baseline=baseline).model_dump()
+    return RouteResponse(
+        routes=routes_out, queue_baseline=baseline, endpoint_adjustments=adjustments,
+    ).model_dump()
+
+
+def _search_widening(
+    graph: RoadGraph, start_id: int, end_id: int,
+    origin: tuple[float, float], dest: tuple[float, float], k: int,
+) -> tuple[list[tuple[list[int], list[int], float]], SearchBox | None]:
+    """Routes from the first box that has any, plus that box (None: whole graph)."""
+    for padding_ratio, min_padding_km in (
+        (DEFAULT_PADDING_RATIO, DEFAULT_MIN_PADDING_KM),
+        (RETRY_PADDING_RATIO, RETRY_MIN_PADDING_KM),
+    ):
+        bbox = compute_search_bbox(
+            *origin, *dest, padding_ratio=padding_ratio, min_padding_km=min_padding_km,
+        )
+        routes = find_top_k_routes(graph, start_id, end_id, k=k, search_box=bbox)
+        if routes:
+            return routes, bbox
+    return find_top_k_routes(graph, start_id, end_id, k=k, search_box=None), None
 
 
 def _valid_coordinate(lat: float, lng: float) -> bool:

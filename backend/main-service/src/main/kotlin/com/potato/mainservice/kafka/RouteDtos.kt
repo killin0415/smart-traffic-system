@@ -23,6 +23,19 @@ data class RouteResponse(
     val error: String? = null,
     @JsonAlias("queue_baseline")
     val queueBaseline: QueueBaseline? = null,
+    @JsonAlias("endpoint_adjustments")
+    val endpointAdjustments: List<EndpointAdjustment> = emptyList(),
+)
+
+/** An end that could not be driven to, and the nearest road that could. */
+@JsonIgnoreProperties(ignoreUnknown = true)
+data class EndpointAdjustment(
+    /** "origin" or "destination". */
+    val endpoint: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    @JsonAlias("distance_m")
+    val distanceM: Int = 0,
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)

@@ -29,12 +29,15 @@ async def geocode_location(
     query: str,
     city_hint: str | None = None,
     limit: int = 5,
+    viewbox: str | None = None,
 ) -> list[dict]:
     """Resolve a location query to a list of `{latitude, longitude, display_name}`.
 
     - `city_hint`: when non-empty, appended to the query (e.g. `"中正紀念堂 台北"`).
       When None / empty / whitespace, no city suffix is added.
     - `limit`: clamped to 1..MAX_LIMIT (10).
+    - `viewbox`: `"lng,lat,lng,lat"` (two opposite corners). When given, only
+      results inside it are returned.
 
     Returns at most `limit` entries; empty list on no match or upstream error.
     """
@@ -46,6 +49,9 @@ async def geocode_location(
         effective_query = f"{effective_query} {city_hint.strip()}"
 
     effective_limit = max(1, min(limit, MAX_LIMIT))
+    params: dict[str, str | int] = {"q": effective_query, "format": "json", "limit": effective_limit}
+    if viewbox:
+        params |= {"viewbox": viewbox, "bounded": 1}
 
     async with _rate_lock:
         await _wait_for_rate_limit()
@@ -54,7 +60,7 @@ async def geocode_location(
             async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SEC) as client:
                 response = await client.get(
                     NOMINATIM_URL,
-                    params={"q": effective_query, "format": "json", "limit": effective_limit},
+                    params=params,
                     headers={"User-Agent": USER_AGENT, "Accept-Language": "zh-TW,zh;q=0.8,en;q=0.5"},
                 )
         except httpx.HTTPError as e:

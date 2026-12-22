@@ -3,7 +3,8 @@ DeepSeek chat agent for multiagent-service.
 
 Uses the OpenAI-compatible DeepSeek API so `chat.request` messages can be
 answered naturally and, when the user expresses a routing intent, the
-routing tool (`plan_route`) is invoked automatically. The agent returns the
+routing tool (`plan_route`) is invoked automatically. The model only names the
+two places; their coordinates come from the geocoder. The agent returns the
 captured `plan_route` payload alongside its natural-language reply so the
 caller can deliver both via `chat.response`.
 
@@ -20,11 +21,14 @@ import asyncio
 import json
 import logging
 import os
+import re
 from typing import TYPE_CHECKING, Any
 
 from openai import AsyncOpenAI
 
+from src.agents.geocoding import geocode_location
 from src.mcp_servers.routing_tool import plan_route
+from src.road_rules.manifest import DEFAULT_BBOX
 
 if TYPE_CHECKING:
     from src.agents.chat_history import ChatHistoryStore
@@ -38,16 +42,16 @@ DEFAULT_MAX_TOKENS = int(os.getenv("DEEPSEEK_MAX_TOKENS", "500"))
 DEFAULT_MAX_TOOL_LOOPS = int(os.getenv("DEEPSEEK_MAX_TOOL_LOOPS", "3"))
 
 
-# NOTE: This intentionally asks the LLM to estimate WGS84 coordinates for place
-# names rather than calling a separate geocoding service — capstone demo scope
-# does not include geocoding. If a real geocoder is added later, drop the
-# "guess coordinates" sentence and have the agent call the geocoder first.
 SYSTEM_INSTRUCTION = (
     "你是一個台北智慧交通助手。當使用者表達路線規劃意圖（例如「從 A 到 B」、"
-    "「怎麼去 X」），你必須呼叫 `plan_route` 工具，並傳入 origin_lat/origin_lng/"
-    "dest_lat/dest_lng（WGS84 經緯度）。如果使用者直接給了座標就用那組座標，"
-    "否則自行推估台北市區內地點的座標。拿到工具回傳後，用一兩句話總結（路線數、"
-    "第一條的距離與預估時間）。如果只是閒聊就直接回應，不要呼叫工具。"
+    "「怎麼去 X」），你必須呼叫 `plan_route` 工具，在 origin 與 destination 填入"
+    "地名或地址，系統會查出座標。簡稱請改成正式名稱（例如「北車」改成「台北車站」）。"
+    "只有使用者直接給座標時才填「緯度,經度」，絕對不要自己推估座標。"
+    "使用者沒說起點或終點時，先詢問，不要呼叫工具。"
+    "拿到工具回傳後，用一兩句話總結（路線數、第一條的距離與預估時間）；"
+    "endpoint_adjustments 有內容時，說明起點或終點無法直接開車到達，"
+    "已改到幾公尺外最近可到達的道路。工具說找不到地點時，"
+    "請使用者提供更完整的地名或地址。如果只是閒聊就直接回應，不要呼叫工具。"
 )
 
 GENERIC_ERROR_REPLY = "目前服務忙線，請稍後再試。"
@@ -64,25 +68,30 @@ PLACEHOLDER_REPLIES = {
 }
 
 
-# OpenAI-format JSON-Schema for the plan_route tool. Keep this in lockstep with
-# `PlanRouteInput` in src/mcp_servers/routing_tool.py — the routing tool itself
-# uses Pydantic for validation; this schema is what DeepSeek/OpenAI consumes.
+# What the model sees. It names places and `_execute_tool` turns them into the
+# coordinates that `PlanRouteInput` (src/mcp_servers/routing_tool.py) takes, so
+# the model has no coordinate to invent. Keep `top_k` in step with that schema.
 PLAN_ROUTE_TOOL = {
     "type": "function",
     "function": {
         "name": "plan_route",
         "description": (
-            "Plan up to top_k driving routes between two GPS coordinates in "
-            "Taipei. Returns {routes: [...], error: str | null}. Use this "
-            "whenever the user wants navigation/route planning."
+            "Plan up to top_k driving routes between two places in Taipei. "
+            "Returns {routes: [...], error: str | null}. Use this whenever "
+            "the user wants navigation/route planning."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "origin_lat": {"type": "number", "description": "Origin latitude (WGS84)"},
-                "origin_lng": {"type": "number", "description": "Origin longitude (WGS84)"},
-                "dest_lat": {"type": "number", "description": "Destination latitude (WGS84)"},
-                "dest_lng": {"type": "number", "description": "Destination longitude (WGS84)"},
+                "origin": {
+                    "type": "string",
+                    "description": "Origin place name or address, e.g. 台北車站. "
+                                   "Use 'latitude,longitude' only if the user typed coordinates.",
+                },
+                "destination": {
+                    "type": "string",
+                    "description": "Destination, in the same format as origin",
+                },
                 "top_k": {
                     "type": "integer",
                     "description": "Number of route alternatives to return (1-10, default 3)",
@@ -90,7 +99,7 @@ PLAN_ROUTE_TOOL = {
                     "maximum": 10,
                 },
             },
-            "required": ["origin_lat", "origin_lng", "dest_lat", "dest_lng"],
+            "required": ["origin", "destination"],
         },
     },
 }
@@ -104,13 +113,31 @@ def _summarise_route_result(result: dict[str, Any]) -> dict[str, Any]:
     coordinate/polyline arrays are dropped: they can run to thousands of
     numbers per route and would only inflate token usage. The full payload
     still reaches the client via `route_payload`."""
+    moved = [
+        {k: a[k] for k in ("endpoint", "distance_m")} for a in result.get("endpoint_adjustments") or []
+    ]
     routes = []
     for r in result.get("routes") or []:
         item = {k: r.get(k) for k in _ROUTE_SUMMARY_KEYS if k in r}
         item["speed_camera_count"] = len(r.get("speed_cameras") or [])
         item["parking_suggestion_count"] = len(r.get("parking_suggestions") or [])
         routes.append(item)
-    return {"routes": routes, "error": result.get("error")}
+    return {"routes": routes, "endpoint_adjustments": moved, "error": result.get("error")}
+
+
+_COORDINATES = re.compile(r"\s*\(?\s*(-?\d+(?:\.\d+)?)\s*[,，]\s*(-?\d+(?:\.\d+)?)\s*\)?\s*")
+
+
+async def _locate(place: str) -> tuple[float, float, str] | None:
+    """(latitude, longitude, matched name), or None when nothing matches."""
+    if given := _COORDINATES.fullmatch(place):
+        lat, lng = float(given[1]), float(given[2])
+        # A latitude cannot exceed 90, so "121.5,25.0" is unambiguous.
+        return (lng, lat, place.strip()) if abs(lat) > 90 else (lat, lng, place.strip())
+    found = await geocode_location(place, limit=1, viewbox=os.getenv("BBOX") or DEFAULT_BBOX)
+    if not found:
+        return None
+    return found[0]["latitude"], found[0]["longitude"], found[0]["display_name"].split(",")[0]
 
 
 class ChatAgent:
@@ -150,8 +177,23 @@ class ChatAgent:
             args = json.loads(args_json or "{}")
         except json.JSONDecodeError as exc:
             return json.dumps({"error": f"invalid tool arguments: {exc}"})
+        places = [args.get(k) for k in ("origin", "destination")] if isinstance(args, dict) else []
+        if not places or not all(isinstance(p, str) and p.strip() for p in places):
+            return json.dumps({"routes": [], "error": "origin and destination must both be place names"})
         try:
-            result = await plan_route(**args)
+            located = []
+            for place in places:
+                spot = await _locate(place)
+                if spot is None:
+                    return json.dumps(
+                        {"routes": [], "error": f"在台北範圍內找不到「{place.strip()}」"}, ensure_ascii=False,
+                    )
+                located.append(spot)
+            (o_lat, o_lng, origin), (d_lat, d_lng, destination) = located
+            result = await plan_route(
+                origin_lat=o_lat, origin_lng=o_lng, dest_lat=d_lat, dest_lng=d_lng,
+                **({"top_k": args["top_k"]} if "top_k" in args else {}),
+            )
         except Exception as exc:
             logger.exception("plan_route tool execution failed: %s", exc)
             return json.dumps({"routes": [], "error": "internal error"})
@@ -166,7 +208,9 @@ class ChatAgent:
                     len((captured["payload"].get("routes") or [])),
                 )
             captured["payload"] = result
-        return json.dumps(_summarise_route_result(result), ensure_ascii=False)
+        summary = _summarise_route_result(result)
+        summary["matched_places"] = {"origin": origin, "destination": destination}
+        return json.dumps(summary, ensure_ascii=False)
 
     def _should_append_reply(self, reply: str) -> bool:
         return bool(reply) and reply not in PLACEHOLDER_REPLIES

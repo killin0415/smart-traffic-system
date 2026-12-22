@@ -14,7 +14,9 @@ from fakeredis.aioredis import FakeRedis
 from src.agents.chat_agent import (
     FALLBACK_REPLY,
     GENERIC_ERROR_REPLY,
+    PLAN_ROUTE_TOOL,
     SERVICE_NOT_READY_REPLY,
+    SYSTEM_INSTRUCTION,
     ChatAgent,
 )
 from src.agents.chat_history import ChatHistoryStore
@@ -118,7 +120,7 @@ async def test_chitchat_returns_reply_only(_wired_runtime):
 
 
 @pytest.mark.asyncio
-async def test_route_intent_invokes_tool_and_captures_payload(_wired_runtime):
+async def test_route_intent_invokes_tool_and_captures_payload(_wired_runtime, monkeypatch):
     """Multi-turn loop: model asks for tool → we execute → model finishes."""
     fake_route_result = {
         "routes": [
@@ -140,6 +142,9 @@ async def test_route_intent_invokes_tool_and_captures_payload(_wired_runtime):
             }
         ],
         "queue_baseline": {"rerouted": True, "queue_cameras": [{"camera_id": "T000262"}]},
+        "endpoint_adjustments": [
+            {"endpoint": "destination", "latitude": 25.0, "longitude": 121.5, "distance_m": 378},
+        ],
         "error": None,
     }
 
@@ -155,27 +160,28 @@ async def test_route_intent_invokes_tool_and_captures_payload(_wired_runtime):
                     (
                         "call_1",
                         "plan_route",
-                        json.dumps(
-                            {
-                                "origin_lat": 25.0478,
-                                "origin_lng": 121.5170,
-                                "dest_lat": 25.0418,
-                                "dest_lng": 121.5654,
-                                "top_k": 3,
-                            }
-                        ),
+                        json.dumps({"origin": "台北車站", "destination": "信義誠品", "top_k": 3}),
                     )
                 ],
             )
         # Second turn: model responds with final summary.
         tool = next(m for m in kwargs["messages"] if m["role"] == "tool")
-        assert json.loads(tool["content"]) == {"error": None, "routes": [{
+        assert json.loads(tool["content"]) == {"error": None, "matched_places": {
+            "origin": "臺北車站", "destination": "誠品信義店",
+        }, "endpoint_adjustments": [{"endpoint": "destination", "distance_m": 378}], "routes": [{
             "road_names": ["市民大道", "忠孝東路"], "estimated_time_min": 12.5,
             "distance_km": 4.2, "speed_camera_count": 0, "parking_suggestion_count": 0,
         }]}
         return _make_response(content="已為您規劃 1 條路線，預估 12.5 分鐘。")
 
-    with patch(
+    found = {
+        "台北車站": [{"latitude": 25.0462, "longitude": 121.5175, "display_name": "臺北車站, 49, 忠孝西路一段"},
+                 {"latitude": 25.0487, "longitude": 121.5143, "display_name": "台北車站, 鄭州路"}],
+        "信義誠品": [{"latitude": 25.0397, "longitude": 121.5655, "display_name": "誠品信義店, 松高路"}],
+    }
+    geocode = AsyncMock(side_effect=lambda query, **_: found[query])
+    monkeypatch.setenv("BBOX", "121.4,24.9,121.7,25.3")
+    with patch("src.agents.chat_agent.geocode_location", geocode), patch(
         "src.agents.chat_agent.plan_route", new=AsyncMock(return_value=fake_route_result)
     ) as mock_plan_route:
         agent, _ = _make_agent_with_mock_client(fake_create)
@@ -183,7 +189,12 @@ async def test_route_intent_invokes_tool_and_captures_payload(_wired_runtime):
 
     assert out["reply"] == "已為您規劃 1 條路線，預估 12.5 分鐘。"
     assert out["route_payload"] == fake_route_result
-    mock_plan_route.assert_awaited_once()
+    mock_plan_route.assert_awaited_once_with(
+        origin_lat=25.0462, origin_lng=121.5175, dest_lat=25.0397, dest_lng=121.5655, top_k=3,
+    )
+    assert [c.kwargs for c in geocode.await_args_list] == [
+        {"limit": 1, "viewbox": "121.4,24.9,121.7,25.3"},
+    ] * 2
     # Should make exactly two LLM calls (tool turn + reply turn).
     assert call_count["n"] == 2
 
@@ -203,7 +214,7 @@ async def test_tool_error_result_not_captured(_wired_runtime):
                     (
                         "call_1",
                         "plan_route",
-                        json.dumps({"origin_lat": 25.0, "origin_lng": 121.5, "dest_lat": 25.1, "dest_lng": 121.6}),
+                        json.dumps({"origin": "25.0,121.5", "destination": "25.1,121.6"}),
                     )
                 ],
             )
@@ -261,7 +272,7 @@ async def test_max_tool_loops_guard(_wired_runtime):
                 (
                     "call_x",
                     "plan_route",
-                    json.dumps({"origin_lat": 25.0, "origin_lng": 121.5, "dest_lat": 25.1, "dest_lng": 121.6}),
+                    json.dumps({"origin": "25.0,121.5", "destination": "25.1,121.6"}),
                 )
             ],
         )
@@ -358,14 +369,7 @@ async def test_successful_tool_call_turn_appends_only_user_and_final_assistant_t
                     (
                         "call_1",
                         "plan_route",
-                        json.dumps(
-                            {
-                                "origin_lat": 25.0478,
-                                "origin_lng": 121.5170,
-                                "dest_lat": 25.0418,
-                                "dest_lng": 121.5654,
-                            }
-                        ),
+                        json.dumps({"origin": "25.0478,121.5170", "destination": "25.0418,121.5654"}),
                     )
                 ],
             )
@@ -438,6 +442,64 @@ async def test_tool_failure_does_not_send_details_to_the_model(caplog):
         "src.agents.chat_agent.plan_route",
         AsyncMock(side_effect=RuntimeError("SELECT secret FROM speed_camera")),
     ):
-        out = await agent._execute_tool("plan_route", "{}", {"payload": None})
+        out = await agent._execute_tool(
+            "plan_route", '{"origin": "25.0,121.5", "destination": "25.1,121.6"}', {"payload": None},
+        )
     assert json.loads(out) == {"routes": [], "error": "internal error"}
     assert "SELECT secret FROM speed_camera" in caplog.text
+
+
+# ---------- 10. Places are looked up, never guessed ----------
+
+
+def test_the_model_is_never_asked_for_or_offered_coordinates_to_guess():
+    parameters = PLAN_ROUTE_TOOL["function"]["parameters"]
+    assert set(parameters["properties"]) == {"origin", "destination", "top_k"}
+    assert parameters["required"] == ["origin", "destination"]
+    assert "自行推估台北市區內地點的座標" not in SYSTEM_INSTRUCTION
+
+
+async def _run_tool(args, geocode, result=None):
+    plan = AsyncMock(return_value=result or {"routes": [{"path": [1]}], "error": None})
+    captured = {"payload": None}
+    with patch("src.agents.chat_agent.geocode_location", geocode), patch(
+        "src.agents.chat_agent.plan_route", plan
+    ):
+        out = await ChatAgent(api_key="k")._execute_tool("plan_route", json.dumps(args), captured)
+    return json.loads(out), plan, captured["payload"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["25.0665,121.5549", " (25.0665, 121.5549) ", "25.0665，121.5549", "121.5549,25.0665"])
+async def test_coordinates_from_the_user_are_used_as_given(text):
+    geocode = AsyncMock()
+    out, plan, _ = await _run_tool({"origin": text, "destination": "25.04,121.51"}, geocode)
+    geocode.assert_not_awaited()
+    assert plan.await_args.kwargs == {
+        "origin_lat": 25.0665, "origin_lng": 121.5549, "dest_lat": 25.04, "dest_lng": 121.51,
+    }
+    assert out["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_place_is_reported_by_name_and_never_routed():
+    async def geocode(query, **_):
+        return [] if query == "不存在的地方" else [{"latitude": 25.0, "longitude": 121.5, "display_name": "x"}]
+
+    out, plan, payload = await _run_tool({"origin": "台北車站", "destination": "不存在的地方"}, geocode)
+    plan.assert_not_awaited()
+    assert payload is None and out["routes"] == []
+    assert "不存在的地方" in out["error"] and "台北車站" not in out["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [
+    {}, {"origin": "台北車站"}, {"origin": "台北車站", "destination": "  "}, {"origin": 25.0, "destination": "台北101"},
+    ["台北車站", "台北101"],
+])
+async def test_missing_places_are_rejected_before_any_lookup(args):
+    geocode = AsyncMock()
+    out, plan, _ = await _run_tool(args, geocode)
+    geocode.assert_not_awaited()
+    plan.assert_not_awaited()
+    assert "origin" in out["error"] and "destination" in out["error"]
