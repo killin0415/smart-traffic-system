@@ -267,6 +267,14 @@ async def test_only_the_cut_off_end_moves(session):
     assert both["routes"][0]["edges"] == [10, 20]
     assert [a["endpoint"] for a in both["endpoint_adjustments"]] == ["origin", "destination"]
 
+    # A ban on three roads cuts an end off although each pair of roads is legal.
+    stuck = await plan(session, gated([*EAST_IN, *EAST_OUT, *((71, 10, eid) for eid in (11, 20, 30))]), WEST, Q)
+    assert stuck["routes"][0]["edges"] == [10, 20]
+    assert [a["endpoint"] for a in stuck["endpoint_adjustments"]] == ["origin"]
+    barred = await plan(session, gated([(20, 50, 60), (40, 50, 60), (51, 50), *WEST_GATE]), P, (25, 121.505))
+    assert barred["routes"][0]["edges"] == [10, 20, 50]
+    assert [a["endpoint"] for a in barred["endpoint_adjustments"]] == ["destination"]
+
 
 @pytest.mark.asyncio
 async def test_a_one_way_exit_may_start_but_not_finish_a_trip(session):

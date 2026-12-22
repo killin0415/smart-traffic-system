@@ -74,32 +74,39 @@ class MainNetwork:
 def main_network(graph: RoadGraph) -> MainNetwork | None:
     """None unless one component holds most open roads.
 
-    Vertices are directed roads and arcs are legal consecutive pairs, because a
-    gate or a ban separates two roads that share a node. Longer bans are left
-    to A*, which checks every route anyway.
+    Vertices are A* states, a directed road plus its turn history, because a
+    gate or a ban separates two roads that share a node, and a longer ban
+    depends on how the road was entered.
     """
     turns = graph.turns or TurnIndex()
     roads = [eid for eid in graph.edges if eid not in turns.closed]
-    index = {eid: i for i, eid in enumerate(roads)}
+    states = [(eid, turns.advance(0, eid)) for eid in roads]  # a trip starts without history
+    index = {state: i for i, state in enumerate(states)}
     rows, cols = [], []
-    for eid, i in index.items():
-        state = turns.advance(0, eid)
+    for i, (eid, history) in enumerate(states):  # grows while it is walked
         for _, following, _ in graph.adjacency[graph.edges[eid].target_node_id]:
-            if turns.advance(state, following) is not None:
-                rows.append(i)
-                cols.append(index[following])
-    arcs = csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(len(roads), len(roads)))
+            state = following, turns.advance(history, following)
+            if state[1] is None:
+                continue
+            if state not in index:
+                index[state] = len(states)
+                states.append(state)
+            rows.append(i)
+            cols.append(index[state])
+    arcs = csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(len(states), len(states)))
     _, labels = connected_components(arcs, directed=True, connection="strong")
     sizes = np.bincount(labels)
-    if not sizes.size or 2 * sizes.max() <= len(roads):
+    if not sizes.size:
         return None
-    inside = int(np.argmax(labels == sizes.argmax()))
+    largest = np.flatnonzero(labels == sizes.argmax())
+    if 2 * len({states[i][0] for i in largest}) <= len(roads):
+        return None
 
-    def spread(matrix: csr_matrix) -> frozenset[int]:
-        found = breadth_first_order(matrix, inside, directed=True, return_predecessors=False)
-        return frozenset(roads[i] for i in found)
+    def spread(matrix: csr_matrix) -> np.ndarray:
+        return breadth_first_order(matrix, largest[0], directed=True, return_predecessors=False)
 
-    leaves, enters = spread(arcs.T.tocsr()), spread(arcs)
+    leaves = frozenset(roads[i] for i in spread(arcs.T.tocsr()) if i < len(roads))
+    enters = frozenset(states[i][0] for i in spread(arcs))
     return MainNetwork(leaves & enters, leaves, enters)
 
 
