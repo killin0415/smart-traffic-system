@@ -18,7 +18,7 @@ export default function Toast() {
   return (
     <div
       role="alert"
-      className="pointer-events-auto fixed bottom-4 left-1/2 z-[1000] -translate-x-1/2 rounded-md bg-red-600 px-4 py-2 text-sm font-medium text-white shadow-lg"
+      className="fixed bottom-4 left-1/2 z-[1000] w-max max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-control bg-[#b3261e] px-5 py-3 text-base font-medium text-white shadow-panel max-md:bottom-auto max-md:top-4"
     >
       {errorToast}
     </div>

@@ -7,9 +7,13 @@ export interface ChatMessage {
   role: 'user' | 'agent'
   content: string
   ts: number
+  /** Route planned in this reply; opening it puts it back on the map. */
+  route?: RouteResponse
+  suggestedActions?: string[]
 }
 
 export type FocusedInput = 'origin' | 'dest' | null
+export type PanelTab = 'route' | 'chat'
 export type Theme = 'light' | 'dark'
 
 export interface SetRouteOptions {
@@ -66,11 +70,13 @@ interface UiSlice {
   errorToast: string | null
   theme: Theme
   focusedInput: FocusedInput
+  panelTab: PanelTab
   showError(message: string): void
   clearError(): void
   setTheme(theme: Theme): void
   toggleTheme(): void
   setFocusedInput(focused: FocusedInput): void
+  setPanelTab(tab: PanelTab): void
 }
 
 export type AppState = RouteSlice & ChatSlice & UiSlice & StatusSlice
@@ -180,19 +186,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSelectedQueueCameraId(id) {
     set({ selectedQueueCameraId: id })
   },
+  // A chosen point hands the next map click to the other end if that is empty.
   setOriginMarker(marker, label) {
-    set({
+    set((state) => ({
       originMarker: marker,
       originText: marker ? (label ?? formatPoint(marker)) : '',
-      ...clearedRoute(get()),
-    })
+      focusedInput: marker && !state.destMarker ? 'dest' : 'origin',
+      ...clearedRoute(state),
+    }))
   },
   setDestMarker(marker, label) {
-    set({
+    set((state) => ({
       destMarker: marker,
       destText: marker ? (label ?? formatPoint(marker)) : '',
-      ...clearedRoute(get()),
-    })
+      focusedInput: marker && !state.originMarker ? 'origin' : 'dest',
+      ...clearedRoute(state),
+    }))
   },
   setOriginText(text) {
     set((state) =>
@@ -230,6 +239,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   errorToast: null,
   theme: initialTheme(),
   focusedInput: 'origin',
+  panelTab: 'route',
   showError(message) {
     set({ errorToast: message })
   },
@@ -249,6 +259,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setFocusedInput(focused) {
     set({ focusedInput: focused })
+  },
+  setPanelTab(tab) {
+    set({ panelTab: tab })
   },
 }))
 

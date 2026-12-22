@@ -45,6 +45,19 @@ it('keeps the newly pinned point when invalidating the route', () => {
   expect(state().originMarker).toEqual(result.routes[0].coordinates[0])
 })
 
+it('hands the next map click to the end that is still empty', () => {
+  state().setCurrentRoute(null)
+  state().setFocusedInput('origin')
+  state().setOriginMarker([25, 121])
+  expect(state().focusedInput).toBe('dest')
+  state().setDestMarker([25, 122])
+  expect(state().focusedInput).toBe('dest')
+  state().setOriginMarker(null)
+  expect(state().focusedInput).toBe('origin')
+  state().setDestMarker([25, 123])
+  expect(state().focusedInput).toBe('origin')
+})
+
 it('anchors chat markers at the clipped street positions, not the full edge nodes', () => {
   const item = route({ polyline: [[25.033, 121.531], [25.04, 121.532], [25.047, 121.534]] })
   state().setCurrentRoute({ routes: [item] }, { anchorMarkers: true })

@@ -1,27 +1,41 @@
 import type { QueueCamera, RouteResponse } from '../types/api'
 import { routeShape } from './routeShape'
 
+/** Each tone has its own marker shape, so color is never the only cue. */
+export type Tone = 'ok' | 'warn' | 'bad' | 'unknown'
+
+interface Status {
+  color: string
+  label: string
+  tone: Tone
+}
+
 export const queueStatus = {
-  clear: { color: '#15803d', label: '通行正常' },
-  queued: { color: '#eab308', label: '一個週期未消散' },
-  congested: { color: '#dc2626', label: '連續回堵' },
-  offline: { color: '#64748b', label: '影像中斷' },
-  stale: { color: '#64748b', label: '資料過期' },
-} satisfies Record<QueueCamera['state'], { color: string; label: string }>
+  clear: { color: '#1b7248', label: '通行正常', tone: 'ok' },
+  queued: { color: '#ffc22e', label: '一個週期未消散', tone: 'warn' },
+  congested: { color: '#d0342b', label: '連續回堵', tone: 'bad' },
+  offline: { color: '#64748b', label: '影像中斷', tone: 'unknown' },
+  stale: { color: '#64748b', label: '資料過期', tone: 'unknown' },
+} satisfies Record<QueueCamera['state'], Status>
 
 const trafficStatus = {
-  light: { color: '#15803d', label: '車流稀少' },
-  moderate: { color: '#d97706', label: '車流普通' },
-  heavy: { color: '#dc2626', label: '車流繁重' },
-} satisfies Record<NonNullable<QueueCamera['trafficLevel']>, { color: string; label: string }>
+  light: { color: '#1b7248', label: '車流稀少', tone: 'ok' },
+  moderate: { color: '#ffc22e', label: '車流普通', tone: 'warn' },
+  heavy: { color: '#d0342b', label: '車流繁重', tone: 'bad' },
+} satisfies Record<NonNullable<QueueCamera['trafficLevel']>, Status>
 
 export function isActive(camera: QueueCamera) {
   return camera.state !== 'offline' && camera.state !== 'stale'
 }
 
-export function cameraStatus(camera: QueueCamera) {
+export function cameraStatus(camera: QueueCamera): Status {
   if (isActive(camera) && camera.trafficLevel) return trafficStatus[camera.trafficLevel]
   return queueStatus[camera.state]
+}
+
+/** An uncleared queue says more than the traffic volume; a cleared one does not. */
+export function cameraHeadline(camera: QueueCamera) {
+  return camera.state === 'clear' ? cameraStatus(camera).label : queueStatus[camera.state].label
 }
 
 export function cameraSeconds(camera: QueueCamera) {
@@ -31,10 +45,6 @@ export function cameraSeconds(camera: QueueCamera) {
 function addsDelay(camera: QueueCamera) {
   if (!isActive(camera)) return false
   return camera.trafficLevel ? cameraSeconds(camera) > 0 : camera.state === 'congested'
-}
-
-export function formatSeconds(seconds: number) {
-  return seconds > 0 && seconds < 0.5 ? '不到 1 秒' : `${Math.round(seconds)} 秒`
 }
 
 /** Both the map and the panel use the same evidence from the last route query.
@@ -58,9 +68,16 @@ export function queueOverlay(response: RouteResponse | null, index: number) {
     }
   }
   const cameras = [...byId.values()]
+  const original = baseline?.rerouted ? baseline : null
+  // The avoided route is often one of the listed alternatives: mark that line
+  // as the original instead of drawing the same road twice.
+  const originalIndex = original
+    ? routes.findIndex((r) => r.edges.length === original.edges.length &&
+        r.edges.every((edge, i) => edge === original.edges[i]))
+    : -1
   return {
-    route, cameras, delayed,
-    baselineShape: routeShape(baseline?.rerouted ? baseline : null),
+    route, cameras, delayed, originalIndex,
+    baselineShape: routeShape(originalIndex < 0 ? original : null),
   }
 }
 

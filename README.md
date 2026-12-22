@@ -83,7 +83,7 @@ and credentials; the defaults (`admin` / `secret`) are for local use only.
 Health: `GET /health/live` answers as soon as a process is up.
 `GET /health` (and `/api/v1/health`) returns 200 only once requests can be
 answered: Kafka partitions assigned, road graph loaded, multiagent ready.
-Before that it returns 503, and the SPA shows "後端服務初始化中…".
+Before that it returns 503, and the SPA's plan and send buttons show "啟動中".
 
 Tear down: `docker compose -f infra/docker-compose.yml down` keeps the
 database volume (`timescale_pgdata`); add `-v` to also wipe the seeded DB and

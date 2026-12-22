@@ -37,10 +37,14 @@ function seed() {
     loading: false,
     messages: [],
     errorToast: null,
+    serviceReady: null,
+    panelTab: 'route',
   })
 }
 
-const originInput = () => screen.getAllByRole('textbox')[0] as HTMLInputElement
+const originInput = () => screen.getByRole<HTMLInputElement>('textbox', { name: '起點' })
+const destInput = () => screen.getByRole<HTMLInputElement>('textbox', { name: '終點' })
+const submit = () => fireEvent.click(screen.getByRole('button', { name: '規劃路線' }))
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -57,12 +61,9 @@ describe('route form field binding (#09)', () => {
     render(<RouteForm />)
     fireEvent.change(originInput(), { target: { value: 'Changed origin' } })
     expect(useAppStore.getState().originMarker).toBeNull()
-    const button = screen.getByRole('button', { name: '規劃路線' })
-    expect(button).toBeDisabled()
-    await act(async () => {
-      fireEvent.click(button)
-    })
+    await act(async () => submit())
     expect(postRoute).not.toHaveBeenCalled()
+    expect(originInput()).toHaveFocus()
   })
 
   it('a second map pick updates the text', () => {
@@ -122,16 +123,71 @@ describe('route form field binding (#09)', () => {
     useAppStore.getState().setCurrentRoute(current)
     vi.mocked(postRoute).mockResolvedValueOnce({ routes: [route([])] })
     render(<RouteForm />)
+    expect(screen.queryByRole('button', { name: '規劃路線' })).toBeNull()
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '規劃路線' }))
+      fireEvent.keyDown(originInput(), { key: 'Enter' }) // plans the same trip again
       useAppStore.getState().setSelectedRouteIndex(1)
     })
+    expect(postRoute).toHaveBeenCalledTimes(1)
     expect(useAppStore.getState().currentRoute).toBe(current)
     expect(useAppStore.getState().selectedRouteIndex).toBe(1)
+  })
+
+  it.each([
+    ['no path found between origin and destination', '終點', destInput],
+    ['destination is outside the covered area', '終點', destInput],
+    ['origin is outside the covered area', '起點', originInput],
+    ['could not snap origin to the road network', '起點', originInput],
+  ])('offers to change the end that cannot be driven to: %s', async (error, end, input) => {
+    vi.mocked(postRoute).mockResolvedValueOnce({ routes: [], error })
+    render(<RouteForm />)
+    await act(async () => submit())
+    expect(screen.getByRole('alert')).toHaveTextContent('這兩點之間開不過去')
+    expect(useAppStore.getState().errorToast).toBeNull()
+    expect(screen.queryByRole('button', { name: '規劃路線' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: `換個${end}` }))
+    expect(input()).toHaveFocus()
+    expect(input().value).toBe('')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: '規劃路線' })).toBeInTheDocument()
+  })
+
+  it('does not blame the ends when the service itself failed', async () => {
+    vi.mocked(postRoute).mockResolvedValueOnce({ routes: [], error: 'routing failed: timed out' })
+    render(<RouteForm />)
+    await act(async () => submit())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(useAppStore.getState().errorToast).toBe('routing failed: timed out')
+  })
+
+  it('says when it is starting or planning and accepts no request meanwhile', async () => {
+    useAppStore.setState({ serviceReady: false })
+    render(<RouteForm />)
+    expect(screen.getByRole('button', { name: '啟動中' })).toBeDisabled()
+    fireEvent.keyDown(originInput(), { key: 'Enter' })
+    expect(postRoute).not.toHaveBeenCalled()
+    act(() => useAppStore.setState({ serviceReady: true }))
+    vi.mocked(postRoute).mockImplementationOnce(() => new Promise(() => {}))
+    await act(async () => submit())
+    expect(screen.getByRole('button', { name: '規劃中' })).toBeDisabled()
   })
 })
 
 describe('address search (#18)', () => {
+  it('marks a field whose address was not found until it is edited', async () => {
+    useAppStore.setState({ originMarker: null, originText: '' })
+    render(<RouteForm />)
+    fireEvent.change(originInput(), { target: { value: '忠孝復興路口' } })
+    await act(async () => {
+      fireEvent.keyDown(originInput(), { key: 'Enter' })
+    })
+    expect(originInput()).toBeInvalid()
+    expect(originInput()).toHaveAccessibleDescription('找不到這個地址')
+    fireEvent.change(originInput(), { target: { value: '忠孝復興' } })
+    expect(originInput()).toBeValid()
+    expect(screen.queryByText('找不到這個地址')).toBeNull()
+  })
+
   it('does not send map-filled coordinates or typed text to search on its own', async () => {
     render(<RouteForm />)
     fireEvent.change(originInput(), { target: { value: '台北車站' } })
@@ -201,8 +257,9 @@ describe('chat input (#21)', () => {
     else vi.mocked(postRoute).mockRejectedValueOnce(new Error('offline'))
     render(<RouteForm />)
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '規劃路線' }))
+      fireEvent.keyDown(originInput(), { key: 'Enter' })
     })
+    expect(postRoute).toHaveBeenCalledTimes(1)
     expect(useAppStore.getState().loading).toBe(false)
     await reply()
     expect(useAppStore.getState().currentRoute).toBe(previous)
@@ -227,6 +284,32 @@ describe('chat input (#21)', () => {
     expect(final.selectedRouteIndex).toBe(manual.selectedRouteIndex)
     expect(final.originText).toBe(manual.originText)
     expect(final.destMarker).toBe(manual.destMarker)
+  })
+
+  it('puts a planned route back on the map from its reply, and sends suggested actions', async () => {
+    vi.mocked(postChatMessage).mockResolvedValueOnce({
+      reply: '走忠孝東路比較快', suggested_actions: ['規劃路線', '查詢停車位'], routeResult,
+    })
+    useAppStore.getState().setPanelTab('chat')
+    render(<ChatPanel />)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '我要從台北車站到忠孝復興' }))
+    })
+    expect(postChatMessage).toHaveBeenLastCalledWith('我要從台北車站到忠孝復興', expect.any(String))
+    // Offering to plan makes no sense right under a planned route.
+    expect(screen.queryByRole('button', { name: '規劃路線' })).toBeNull()
+
+    act(() => useAppStore.getState().setCurrentRoute(null))
+    fireEvent.click(screen.getByRole('button', { name: /^路線 1/ }))
+    expect(useAppStore.getState().currentRoute).toBe(routeResult)
+    expect(useAppStore.getState().panelTab).toBe('route')
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '查詢停車位' }))
+    })
+    expect(postChatMessage).toHaveBeenLastCalledWith('查詢停車位', expect.any(String))
+    fireEvent.click(screen.getByRole('button', { name: '清除對話' }))
+    expect(useAppStore.getState().messages).toEqual([])
   })
 
   it('IME completion Enter does not send the unfinished draft', async () => {
